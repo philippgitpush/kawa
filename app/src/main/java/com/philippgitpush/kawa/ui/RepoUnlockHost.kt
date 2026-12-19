@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -133,6 +134,7 @@ private fun PinDialog(
                         onImeAction = onSubmit,
                         textStyle = MaterialTheme.typography.bodyLarge,
                         maxLength = 16,
+                        keyboardType = KeyboardType.NumberPassword,
                     )
                     if (error) {
                         Text(
@@ -149,11 +151,13 @@ private fun PinDialog(
                             text = t("locked.pin_confirm"),
                             onClick = onSubmit,
                             modifier = Modifier.weight(1f),
+                            fillWidth = true,
                         )
                         SecondaryButton(
                             text = t("common.cancel"),
                             onClick = onDismiss,
                             modifier = Modifier.weight(1f),
+                            fillWidth = true,
                         )
                     }
                 }

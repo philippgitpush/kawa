@@ -542,7 +542,7 @@ private fun AvatarPickerScreen(
         val hPad = if (compact) 30.dp else 44.dp
         val gapBetween = if (compact) 26.dp else 40.dp
         val previewCol = if (compact) 280.dp else 440.dp
-        val previewSize = if (compact) 196.dp else 240.dp
+        val previewSize = if (compact) 208.dp else 240.dp
         val gap = if (compact) 8.dp else 12.dp
         val columns = if (compact) 6 else 8
         val gridState = rememberLazyGridState(
@@ -569,14 +569,14 @@ private fun AvatarPickerScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = hPad)
-                .padding(top = if (compact) 22.dp else 26.dp, bottom = if (compact) 22.dp else 26.dp),
+                .padding(top = if (compact) 24.dp else 28.dp, bottom = if (compact) 24.dp else 28.dp),
         ) {
             Text(
                 text = title,
                 color = Palette.Text,
                 style = if (compact) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.headlineMedium,
             )
-            Spacer(Modifier.height(if (compact) 16.dp else 22.dp))
+            Spacer(Modifier.height(if (compact) 10.dp else 14.dp))
             Row(
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(gapBetween),
@@ -699,7 +699,7 @@ private fun BackgroundPickerScreen(
         val hPad = if (compact) 30.dp else 44.dp
         val gapBetween = if (compact) 26.dp else 40.dp
         val previewCol = if (compact) 280.dp else 440.dp
-        val previewSize = if (compact) 196.dp else 240.dp
+        val previewSize = if (compact) 208.dp else 240.dp
         val gap = if (compact) 8.dp else 12.dp
         val columns = if (compact) 6 else 8
         val gridState = rememberLazyGridState(
@@ -726,14 +726,14 @@ private fun BackgroundPickerScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = hPad)
-                .padding(top = if (compact) 22.dp else 26.dp, bottom = if (compact) 22.dp else 26.dp),
+                .padding(top = if (compact) 24.dp else 28.dp, bottom = if (compact) 24.dp else 28.dp),
         ) {
             Text(
                 text = title,
                 color = Palette.Text,
                 style = if (compact) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.headlineMedium,
             )
-            Spacer(Modifier.height(if (compact) 16.dp else 22.dp))
+            Spacer(Modifier.height(if (compact) 10.dp else 14.dp))
             Row(
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(gapBetween),

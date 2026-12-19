@@ -467,6 +467,7 @@ fun PrimaryButton(
     enabled: Boolean = true,
     loading: Boolean = false,
     onFocusChanged: (Boolean) -> Unit = {},
+    fillWidth: Boolean = false,
 ) {
     TvClickable(
         onClick = onClick,
@@ -481,6 +482,7 @@ fun PrimaryButton(
         Row(
             modifier = Modifier
                 .fillMaxHeight()
+                .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
                 .background(background, shape)
                 .then(if (focused) Modifier.border(2.dp, colors.focusRing, shape) else Modifier)
                 .padding(horizontal = 22.dp),

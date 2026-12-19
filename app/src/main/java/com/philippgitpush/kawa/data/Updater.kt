@@ -14,11 +14,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
 
 data class KawaUpdate(
     val version: String,
@@ -59,13 +59,20 @@ object AppUpdater {
     private const val LATEST_RELEASE_URL =
         "https://api.github.com/repos/philippgitpush/kawa/releases/latest"
 
-    private val checked = AtomicBoolean(false)
+    private val checkLock = Mutex()
     private val _available = MutableStateFlow<KawaUpdate?>(null)
     val available: StateFlow<KawaUpdate?> = _available.asStateFlow()
 
-    suspend fun checkOnLaunch(context: Context) {
-        if (checked.compareAndSet(false, true)) {
+    suspend fun checkOnResume(context: Context) {
+        if (!checkLock.tryLock()) return
+        try {
             checkNow(context)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            _available.value = null
+        } finally {
+            checkLock.unlock()
         }
     }
 
@@ -73,32 +80,35 @@ object AppUpdater {
         context: Context,
         simulate: Boolean = UpdatePrefs.apply { load() }.simulateEnabled.value,
     ) {
-        val raw = runCatching {
-            Net.fetchRaw(
-                LATEST_RELEASE_URL,
-                headers = mapOf("Accept" to "application/vnd.github+json"),
+        try {
+            val raw = runCatching {
+                Net.fetchRaw(
+                    LATEST_RELEASE_URL,
+                    headers = mapOf("Accept" to "application/vnd.github+json"),
+                )
+            }.getOrNull()
+            if (raw == null || raw.code !in 200..299) return
+            val json = runCatching { JSONObject(raw.html) }.getOrNull() ?: return
+            val tag = json.optString("tag_name").trim()
+            val version = tag.removePrefix("v").ifBlank { json.optString("name").trim() }
+            if (version.isBlank()) return
+            if (!simulate && !isNewerVersion(version, appVersion(context))) {
+                _available.value = null
+                return
+            }
+            val apkUrl = pickApkAsset(json) ?: return
+            _available.value = KawaUpdate(
+                version = version,
+                tag = tag,
+                changelog = json.optString("body").trim(),
+                apkUrl = apkUrl,
+                releaseUrl = json.optString("html_url").trim(),
             )
-        }.getOrNull()
-        if (raw == null || raw.code !in 200..299) {
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Throwable) {
             _available.value = null
-            return
         }
-        val json = runCatching { JSONObject(raw.html) }.getOrNull() ?: return
-        val tag = json.optString("tag_name").trim()
-        val version = tag.removePrefix("v").ifBlank { json.optString("name").trim() }
-        if (version.isBlank()) return
-        if (!simulate && !isNewerVersion(version, appVersion(context))) {
-            _available.value = null
-            return
-        }
-        val apkUrl = pickApkAsset(json) ?: return
-        _available.value = KawaUpdate(
-            version = version,
-            tag = tag,
-            changelog = json.optString("body").trim(),
-            apkUrl = apkUrl,
-            releaseUrl = json.optString("html_url").trim(),
-        )
     }
 
     fun dismiss() {

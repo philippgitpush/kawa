@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
@@ -55,6 +56,7 @@ fun TvTextField(
     onImeAction: (() -> Unit)? = null,
     textStyle: TextStyle = MaterialTheme.typography.titleLarge,
     maxLength: Int? = null,
+    keyboardType: KeyboardType = KeyboardType.Text,
     onFocused: ((Boolean) -> Unit)? = null,
     onDirectionKey: ((FocusDirection) -> Boolean)? = null,
 ) {
@@ -73,7 +75,9 @@ fun TvTextField(
     val currentOnDirectionKey = rememberUpdatedState(onDirectionKey)
     val styledTextStyle = remember(textStyle, colors.text) { textStyle.copy(color = colors.text) }
     val cursorBrush = remember(colors.accentBright) { SolidColor(colors.accentBright) }
-    val keyboardOptions = remember(imeAction) { KeyboardOptions(imeAction = imeAction) }
+    val keyboardOptions = remember(imeAction, keyboardType) {
+        KeyboardOptions(keyboardType = keyboardType, imeAction = imeAction)
+    }
 
     LaunchedEffect(activated) {
         if (activated) {

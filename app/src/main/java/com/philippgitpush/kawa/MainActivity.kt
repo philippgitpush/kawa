@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.lifecycle.lifecycleScope
+import com.philippgitpush.kawa.data.AppUpdater
 import com.philippgitpush.kawa.data.DebugEntry
 import com.philippgitpush.kawa.data.Net
 import com.philippgitpush.kawa.data.isHttpUrl
@@ -20,8 +22,14 @@ import com.philippgitpush.kawa.ui.PerfOverlayHost
 import com.philippgitpush.kawa.ui.RepoUnlockHost
 import com.philippgitpush.kawa.ui.RequestOverlayHost
 import com.philippgitpush.kawa.ui.UiSounds
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    override fun onResume() {
+        super.onResume()
+        lifecycleScope.launch { runCatching { AppUpdater.checkOnResume(this@MainActivity) } }
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
             when (event.keyCode) {

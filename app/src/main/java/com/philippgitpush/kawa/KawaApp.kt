@@ -8,7 +8,7 @@ import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
-import com.philippgitpush.kawa.data.AppUpdater
+
 import com.philippgitpush.kawa.data.DnsSettings
 import com.philippgitpush.kawa.data.I18n
 import com.philippgitpush.kawa.data.Net
@@ -50,7 +50,6 @@ class KawaApp : Application(), SingletonImageLoader.Factory {
             // Lazy-check source repositories in the background: newer manifests are cached for
             // the next launch without mutating live sources; failures keep the cached rules.
             launch { runCatching { SourceRepositories.checkForUpdates() } }
-            launch { runCatching { AppUpdater.checkOnLaunch(this@KawaApp) } }
         }
     }
 
