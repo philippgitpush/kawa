@@ -1,0 +1,969 @@
+package com.philippgitpush.kawa.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.State
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
+import com.philippgitpush.kawa.data.EpisodeItem
+import com.philippgitpush.kawa.data.GenreRef
+import com.philippgitpush.kawa.data.HomeFeed
+import com.philippgitpush.kawa.data.MediaDetails
+import com.philippgitpush.kawa.data.MediaPage
+import com.philippgitpush.kawa.data.MediaSummary
+import com.philippgitpush.kawa.data.DebugEntry
+import com.philippgitpush.kawa.data.Profile
+import com.philippgitpush.kawa.data.Sources
+import com.philippgitpush.kawa.data.Store
+import com.philippgitpush.kawa.data.StreamServer
+import com.philippgitpush.kawa.data.t
+
+enum class Tab(val title: String) {
+    HOME("Startseite"),
+    SEARCH("Suche"),
+    SETTINGS("Einstellungen");
+
+    val displayTitle: String
+        get() = when (this) {
+            HOME -> t("nav.home")
+            SEARCH -> t("nav.search")
+            SETTINGS -> t("nav.settings")
+        }
+}
+
+/** Collapsed width of the left navigation rail (icons only). */
+internal val NavRailCollapsedWidth = 84.dp
+
+/** Width the navigation rail animates to while it holds focus (icons + labels). */
+internal val NavRailExpandedWidth = 252.dp
+
+sealed interface Route {
+    data class Detail(
+        val item: MediaSummary,
+        val stage: DetailStage = DetailStage.OVERVIEW,
+    ) : Route
+
+    data class Player(
+        val media: MediaSummary,
+        val details: MediaDetails?,
+        val episode: EpisodeItem?,
+        val seasonId: String?,
+        val seasonNumber: Int?,
+        val servers: List<StreamServer>,
+        val server: StreamServer,
+        val startPositionMs: Long,
+    ) : Route
+}
+
+data class HomeFocus(val rowKey: String, val itemIndex: Int)
+
+class SearchMemory {
+    val queryState = mutableStateOf("")
+    val activeGenreState = mutableStateOf<GenreRef?>(null)
+    val resultsState = mutableStateOf<List<MediaSummary>>(emptyList())
+    val hasSearchedState = mutableStateOf(false)
+    val errorState = mutableStateOf<String?>(null)
+    val yearState = mutableStateOf<Int?>(null)
+    val pageState = mutableIntStateOf(1)
+    val hasMoreState = mutableStateOf(false)
+    var focusKey: String? = null
+    var lastRequestKey: String? = null
+    val genreGrid = GridFocusController(LazyGridState(), columns = 3)
+    val resultGrid = GridFocusController(LazyGridState(), columns = 3)
+}
+
+object UiCache {
+    val feeds = HashMap<String, HomeFeed>()
+
+    /** Short-lived search/category results keyed by sourceId + requestKey. */
+    val searchResults = HashMap<String, Pair<Long, MediaPage>>()
+    val genres = HashMap<String, List<GenreRef>>()
+    val episodes = HashMap<String, List<EpisodeItem>>()
+    val episodeThumbs = HashMap<String, Map<Int, String>>()
+    val details = HashMap<String, MediaDetails>()
+    val homeListStates = HashMap<String, LazyListState>()
+    val homeRowStates = HashMap<String, LazyListState>()
+    val homeFocus = HashMap<String, HomeFocus>()
+
+    /** Last focused item index per home row, keyed by "sourceId|rowKey". */
+    val homeRowFocus = HashMap<String, Int>()
+    val searchMemories = HashMap<String, SearchMemory>()
+
+    fun clear() {
+        feeds.clear()
+        genres.clear()
+        episodes.clear()
+        episodeThumbs.clear()
+        details.clear()
+        searchResults.clear()
+    }
+}
+
+@Composable
+fun KawaRoot() {
+    StoreGate {
+        KawaRootContent()
+    }
+}
+
+@Composable
+private fun KawaRootContent() {
+    var profiles by remember { mutableStateOf(Store.profiles()) }
+    var profileRevision by remember { mutableStateOf(0) }
+    var activeProfileId by remember { mutableStateOf(Store.activeProfileId) }
+    var pickingProfile by remember { mutableStateOf(true) }
+    var hasEntered by remember { mutableStateOf(false) }
+    var tab by remember { mutableStateOf(Tab.HOME) }
+    var activeSourceId by remember { mutableStateOf(Store.activeSourceId) }
+    var sourcePickerOpen by remember { mutableStateOf(false) }
+    var settingsRequestedTab by remember { mutableStateOf<SettingsTab?>(null) }
+    val sourceRevision = Sources.revision
+    val enabledSources = remember(sourceRevision) { Sources.enabled }
+    val effectiveSourceId = remember(activeSourceId, sourceRevision) {
+        if (enabledSources.any { it.id == activeSourceId }) activeSourceId
+        else enabledSources.firstOrNull()?.id ?: ""
+    }
+    LaunchedEffect(effectiveSourceId) {
+        if (effectiveSourceId != activeSourceId) {
+            activeSourceId = effectiveSourceId
+            if (effectiveSourceId.isNotEmpty()) Store.activeSourceId = effectiveSourceId
+        }
+    }
+    val stack = remember { mutableStateListOf<Route>() }
+    var directCaptcha by remember { mutableStateOf(DebugEntry.openCaptchaPreview) }
+    val pendingRepoUrl = RepoUnlockRequest.pendingUrl
+    LaunchedEffect(pendingRepoUrl) {
+        if (pendingRepoUrl != null) {
+            directCaptcha = false
+            pickingProfile = false
+            hasEntered = true
+            stack.clear()
+            tab = Tab.SETTINGS
+            settingsRequestedTab = SettingsTab.SOURCES
+        }
+    }
+
+    // Stable callbacks keep the scaffold and screens skippable when unrelated root state changes.
+    val openDetail: (MediaSummary) -> Unit = remember(stack) {
+        { item: MediaSummary -> stack.add(Route.Detail(item)) }
+    }
+    val openPlayer: (Route.Player) -> Unit = remember(stack) {
+        { route: Route.Player -> stack.add(route) }
+    }
+    val popRoute: () -> Unit = remember(stack) {
+        { if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex) }
+    }
+    val onTab: (Tab) -> Unit = remember { { newTab: Tab -> tab = newTab } }
+    val onSourceClick: () -> Unit = remember { { sourcePickerOpen = true } }
+    val onSourceSelected: (String) -> Unit = remember {
+        { id: String ->
+            activeSourceId = id
+            Store.activeSourceId = id
+            sourcePickerOpen = false
+        }
+    }
+    val onProfileClick: () -> Unit = remember { { pickingProfile = true } }
+    val onProfileChanged: () -> Unit = remember {
+        {
+            profiles = Store.profiles()
+            profileRevision++
+        }
+    }
+    val onProfileRemoved: () -> Unit = remember {
+        {
+            profiles = Store.profiles()
+            activeProfileId = Store.activeProfileId
+            stack.clear()
+            tab = Tab.HOME
+            pickingProfile = true
+        }
+    }
+    val onSourcePickerDismiss: () -> Unit = remember { { sourcePickerOpen = false } }
+    val openSourcesSettings: () -> Unit = remember {
+        {
+            settingsRequestedTab = SettingsTab.SOURCES
+            tab = Tab.SETTINGS
+        }
+    }
+    val onSettingsTabConsumed: () -> Unit = remember { { settingsRequestedTab = null } }
+
+    if (directCaptcha) {
+        CaptchaPreviewScreen(
+            onClose = {
+                directCaptcha = false
+                DebugEntry.openCaptchaPreview = false
+            },
+        )
+        return
+    }
+
+    fun enterProfile(profile: Profile) {
+        if (profile.id != activeProfileId) Store.switchProfile(profile.id)
+        activeProfileId = profile.id
+        profiles = Store.profiles()
+        stack.clear()
+        tab = Tab.HOME
+        hasEntered = true
+        pickingProfile = false
+    }
+
+    BackHandler(enabled = pickingProfile && hasEntered) {
+        pickingProfile = false
+    }
+    BackHandler(enabled = !pickingProfile && stack.isNotEmpty()) {
+        val last = stack.lastOrNull()
+        if (last is Route.Detail && last.stage == DetailStage.EPISODES) {
+            stack[stack.lastIndex] = last.copy(stage = DetailStage.OVERVIEW)
+        } else if (stack.isNotEmpty()) {
+            stack.removeAt(stack.lastIndex)
+        }
+    }
+    BackHandler(enabled = !pickingProfile && stack.isEmpty() && tab != Tab.HOME) {
+        tab = Tab.HOME
+    }
+
+    if (pickingProfile) {
+        ProfileSelectScreen(
+            profiles = profiles,
+            activeProfileId = activeProfileId,
+            onSelect = { enterProfile(it) },
+            onCreate = { name, seed, color ->
+                val p = Store.addProfile(name, color, avatarSeed = seed)
+                profiles = Store.profiles()
+                enterProfile(p)
+            },
+            onBack = if (hasEntered) ({ pickingProfile = false }) else null,
+        )
+        return
+    }
+
+    val current = stack.lastOrNull()
+    if (current == null) {
+        val activeProfile = remember(profileRevision, activeProfileId) { Store.activeProfile() }
+        key(activeProfileId) {
+            Box(Modifier.fillMaxSize().background(KawaTheme.colors.window)) {
+                KawaScaffold(
+                    tab = tab,
+                    activeSourceId = effectiveSourceId,
+                    profile = activeProfile,
+                    onTab = onTab,
+                    onSourceClick = onSourceClick,
+                    onProfileClick = onProfileClick,
+                    onProfileChanged = onProfileChanged,
+                    onProfileRemoved = onProfileRemoved,
+                    onOpenSourcesSettings = openSourcesSettings,
+                    settingsRequestedTab = settingsRequestedTab,
+                    onSettingsTabConsumed = onSettingsTabConsumed,
+                    pendingRepoUrl = pendingRepoUrl,
+                    onPendingRepoUrlConsumed = { RepoUnlockRequest.pendingUrl = null },
+                    onOpenDetail = openDetail,
+                    onOpenPlayer = openPlayer,
+                )
+                if (sourcePickerOpen) {
+                    SourcePickerDialog(
+                        activeSourceId = effectiveSourceId,
+                        onSelect = onSourceSelected,
+                        onDismiss = onSourcePickerDismiss,
+                    )
+                }
+            }
+        }
+    } else {
+        when (current) {
+            is Route.Detail -> key(current.item.sourceId, current.item.id) {
+                DetailScreen(
+                    item = current.item,
+                    stage = current.stage,
+                    onStageChange = { newStage ->
+                        val index = stack.lastIndex
+                        val route = stack.getOrNull(index)
+                        if (route is Route.Detail &&
+                            route.item.sourceId == current.item.sourceId &&
+                            route.item.id == current.item.id
+                        ) {
+                            stack[index] = route.copy(stage = newStage)
+                        }
+                    },
+                    onBack = popRoute,
+                    onPlay = openPlayer,
+                )
+            }
+
+            is Route.Player -> key(
+                current.media.sourceId,
+                current.media.id,
+                current.episode?.id,
+                current.server.playUrl
+            ) {
+                PlayerScreen(
+                    route = current,
+                    onBack = popRoute,
+                    onBackToOverview = {
+                        if (stack.isNotEmpty() && stack.last() is Route.Player) stack.removeAt(stack.lastIndex)
+                        val below = stack.lastOrNull()
+                        val hasDetail = below is Route.Detail &&
+                                below.item.sourceId == current.media.sourceId &&
+                                below.item.id == current.media.id
+                        if (!hasDetail) stack.add(Route.Detail(current.media))
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun KawaScaffold(
+    tab: Tab,
+    activeSourceId: String,
+    profile: Profile,
+    onTab: (Tab) -> Unit,
+    onSourceClick: () -> Unit,
+    onProfileClick: () -> Unit,
+    onProfileChanged: () -> Unit,
+    onProfileRemoved: () -> Unit,
+    onOpenSourcesSettings: () -> Unit,
+    settingsRequestedTab: SettingsTab?,
+    onSettingsTabConsumed: () -> Unit,
+    pendingRepoUrl: String?,
+    onPendingRepoUrlConsumed: () -> Unit,
+    onOpenDetail: (MediaSummary) -> Unit,
+    onOpenPlayer: (Route.Player) -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
+        // Content keeps the collapsed-rail width and simply slides right with the rail;
+        // nothing reflows/wraps while the nav is open (the screen edge clips the rest).
+        val contentWidth = maxWidth - NavRailCollapsedWidth
+        var navExpanded by remember { mutableStateOf(false) }
+        val railWidth = animateDpAsState(
+            targetValue = if (navExpanded) NavRailExpandedWidth else NavRailCollapsedWidth,
+            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+            label = "navRailWidth",
+        )
+        val homeTabFocus = remember { FocusRequester() }
+        val searchTabFocus = remember { FocusRequester() }
+        val settingsTabFocus = remember { FocusRequester() }
+        val currentTab = rememberUpdatedState(tab)
+        val contentFocusReturn = remember { ContentFocusReturn() }
+        val focusActiveTab: () -> Unit = remember(homeTabFocus, searchTabFocus, settingsTabFocus) {
+            {
+                val req = when (currentTab.value) {
+                    Tab.HOME -> homeTabFocus
+                    Tab.SEARCH -> searchTabFocus
+                    Tab.SETTINGS -> settingsTabFocus
+                }
+                runCatching { req.requestFocus() }
+            }
+        }
+        val onExpandedChange: (Boolean) -> Unit = remember {
+            { expandedNow: Boolean -> navExpanded = expandedNow }
+        }
+        val onFocusContent: () -> Unit = remember(contentFocusReturn, focusActiveTab) {
+            {
+                if (contentFocusReturn.onReturnFocus?.invoke() != true) {
+                    focusActiveTab()
+                }
+            }
+        }
+        CompositionLocalProvider(
+            LocalFocusActiveNavTab provides focusActiveTab,
+            LocalContentFocusReturn provides contentFocusReturn,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(contentWidth)
+                    .fillMaxHeight()
+                    .offset { IntOffset(railWidth.value.roundToPx(), 0) }
+                    .clip(ContentAreaShape),
+            ) {
+                when (tab) {
+                    Tab.HOME -> key(activeSourceId) {
+                        HomeScreen(
+                            activeSourceId = activeSourceId,
+                            onOpenDetail = onOpenDetail,
+                            onOpenPlayer = onOpenPlayer,
+                            onOpenSourcesSettings = onOpenSourcesSettings,
+                        )
+                    }
+
+                    Tab.SEARCH -> key(activeSourceId) {
+                        SearchScreen(
+                            sourceId = activeSourceId,
+                            onOpenDetail = onOpenDetail,
+                            onOpenSourcesSettings = onOpenSourcesSettings,
+                        )
+                    }
+
+                    Tab.SETTINGS -> SettingsScreen(
+                        onProfileChanged = onProfileChanged,
+                        onProfileRemoved = onProfileRemoved,
+                        initialTab = settingsRequestedTab,
+                        onInitialTabConsumed = onSettingsTabConsumed,
+                        pendingRepoUrl = pendingRepoUrl,
+                        onPendingRepoUrlConsumed = onPendingRepoUrlConsumed,
+                    )
+                }
+            }
+        }
+        NavRail(
+            activeTab = tab,
+            profile = profile,
+            activeSourceId = activeSourceId,
+            expanded = navExpanded,
+            width = railWidth,
+            homeTabFocus = homeTabFocus,
+            searchTabFocus = searchTabFocus,
+            settingsTabFocus = settingsTabFocus,
+            onExpandedChange = onExpandedChange,
+            onTab = onTab,
+            onSourceClick = onSourceClick,
+            onProfileClick = onProfileClick,
+            onFocusContent = onFocusContent,
+        )
+    }
+}
+
+private val NavItemShape = RoundedCornerShape(12.dp)
+private val ContentAreaShape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp)
+
+@Composable
+private fun NavRail(
+    activeTab: Tab,
+    profile: Profile,
+    activeSourceId: String,
+    expanded: Boolean,
+    width: State<Dp>,
+    homeTabFocus: FocusRequester,
+    searchTabFocus: FocusRequester,
+    settingsTabFocus: FocusRequester,
+    onExpandedChange: (Boolean) -> Unit,
+    onTab: (Tab) -> Unit,
+    onSourceClick: () -> Unit,
+    onProfileClick: () -> Unit,
+    onFocusContent: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val labelAlpha = animateFloatAsState(
+        targetValue = if (expanded) 1f else 0f,
+        animationSpec = tween(durationMillis = 160),
+        label = "navLabelAlpha",
+    )
+    Box(
+        modifier = modifier
+            .fillMaxHeight()
+            .clipToBounds()
+            .background(KawaTheme.colors.window)
+            // Measure the rail content once at its expanded width so the open/close animation
+            // only changes the clip bounds instead of re-measuring every label each frame.
+            .layout { measurable, constraints ->
+                val w = width.value.roundToPx()
+                    .coerceIn(constraints.minWidth, constraints.maxWidth)
+                val maxW = if (constraints.hasBoundedWidth) constraints.maxWidth else w
+                val innerW = NavRailExpandedWidth.roundToPx()
+                    .coerceAtMost(maxW)
+                    .coerceAtLeast(w)
+                val placeable = measurable.measure(
+                    Constraints(
+                        minWidth = innerW,
+                        maxWidth = innerW,
+                        minHeight = constraints.minHeight,
+                        maxHeight = constraints.maxHeight,
+                    )
+                )
+                layout(w, placeable.height) { placeable.place(0, 0) }
+            }
+            .onFocusChanged { onExpandedChange(it.hasFocus) }
+            .directionKeyHandler { key ->
+                when (key) {
+                    // Stay inside the rail on left; move back to the active screen on right.
+                    Key.DirectionLeft -> true
+                    Key.DirectionRight -> {
+                        onFocusContent()
+                        true
+                    }
+
+                    else -> false
+                }
+            },
+    ) {
+        NavRailContent(
+            activeTab = activeTab,
+            profile = profile,
+            activeSourceId = activeSourceId,
+            labelAlpha = labelAlpha,
+            railWidth = width,
+            homeTabFocus = homeTabFocus,
+            searchTabFocus = searchTabFocus,
+            settingsTabFocus = settingsTabFocus,
+            onTab = onTab,
+            onSourceClick = onSourceClick,
+            onProfileClick = onProfileClick,
+        )
+    }
+}
+
+@Composable
+private fun NavRailContent(
+    activeTab: Tab,
+    profile: Profile,
+    activeSourceId: String,
+    labelAlpha: State<Float>,
+    railWidth: State<Dp>,
+    homeTabFocus: FocusRequester,
+    searchTabFocus: FocusRequester,
+    settingsTabFocus: FocusRequester,
+    onTab: (Tab) -> Unit,
+    onSourceClick: () -> Unit,
+    onProfileClick: () -> Unit,
+) {
+    val profileFocus = remember { FocusRequester() }
+    val sourceFocus = remember { FocusRequester() }
+    val sourceRevision = Sources.revision
+    val activeSource = remember(activeSourceId, sourceRevision) {
+        Sources.byId(activeSourceId)?.takeIf { Sources.isEnabled(it.id) } ?: Sources.enabled.firstOrNull()
+    }
+    val sourceAvailable = activeSource != null
+    fun focus(req: FocusRequester): Boolean =
+        runCatching { req.requestFocus() }.getOrDefault(false)
+
+    fun handleNavKey(item: Int, key: Key): Boolean {
+        // 0 profile, 1 home, 2 search, 3 settings, 4 source.
+        // Walk the rail strictly in visual order; stop at both ends.
+        val target = when (key) {
+            Key.DirectionUp -> when (item) {
+                0 -> null
+                1 -> profileFocus
+                2 -> homeTabFocus
+                3 -> searchTabFocus
+                else -> settingsTabFocus
+            }
+
+            Key.DirectionDown -> when (item) {
+                0 -> homeTabFocus
+                1 -> searchTabFocus
+                2 -> settingsTabFocus
+                3 -> if (sourceAvailable) sourceFocus else null
+                else -> null
+            }
+
+            else -> return false
+        }
+        if (target != null) focus(target)
+        return true
+    }
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Spacer(Modifier.height(22.dp))
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .directionKeyHandler { key -> handleNavKey(0, key) }
+        ) {
+            ProfileNavItem(
+                profile = profile,
+                labelAlpha = labelAlpha,
+                railWidth = railWidth,
+                focusRequester = profileFocus,
+                onClick = onProfileClick,
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .directionKeyHandler { key -> handleNavKey(1, key) }
+            ) {
+                NavItem(
+                    KawaIcons.Home, t("nav.home"), activeTab == Tab.HOME, labelAlpha, railWidth,
+                    focusRequester = homeTabFocus,
+                ) { onTab(Tab.HOME) }
+            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .directionKeyHandler { key -> handleNavKey(2, key) }
+            ) {
+                NavItem(
+                    KawaIcons.Search, t("nav.search"), activeTab == Tab.SEARCH, labelAlpha, railWidth,
+                    focusRequester = searchTabFocus,
+                ) { onTab(Tab.SEARCH) }
+            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .directionKeyHandler { key -> handleNavKey(3, key) }
+            ) {
+                NavItem(
+                    KawaIcons.Settings, t("nav.settings"), activeTab == Tab.SETTINGS, labelAlpha, railWidth,
+                    focusRequester = settingsTabFocus,
+                ) { onTab(Tab.SETTINGS) }
+            }
+        }
+        Spacer(Modifier.weight(1f))
+        if (activeSource != null) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .directionKeyHandler { key -> handleNavKey(4, key) }
+            ) {
+                SourceBadge(
+                    sourceId = activeSource.id,
+                    label = activeSource.displayName,
+                    labelAlpha = labelAlpha,
+                    railWidth = railWidth,
+                    focusRequester = sourceFocus,
+                    onClick = onSourceClick,
+                )
+            }
+        } else {
+            Spacer(Modifier.height(52.dp))
+        }
+        Spacer(Modifier.height(23.dp))
+    }
+}
+
+/** Animated label shown next to a nav icon when the rail is expanded. */
+@Composable
+private fun NavLabel(text: String, alpha: State<Float>, modifier: Modifier = Modifier) {
+    Box(modifier = modifier.clipToBounds()) {
+        Text(
+            text = text,
+            color = KawaTheme.colors.text,
+            style = MaterialTheme.typography.titleMedium,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Clip,
+            modifier = Modifier.graphicsLayer {
+                val value = alpha.value
+                this.alpha = value
+                translationX = (1f - value) * -12.dp.toPx()
+            },
+        )
+    }
+}
+
+/** Trailing affordance shown with the expanded label for selectable nav entries. */
+@Composable
+private fun NavSelectorIcon(alpha: State<Float>, modifier: Modifier = Modifier) {
+    Box(modifier = modifier.clipToBounds()) {
+        Icon(
+            imageVector = KawaIcons.Selector,
+            contentDescription = null,
+            tint = KawaTheme.colors.textSecondary,
+            modifier = Modifier
+                .size(16.dp)
+                .graphicsLayer {
+                    val value = alpha.value
+                    this.alpha = value
+                    translationX = (1f - value) * -8.dp.toPx()
+                },
+        )
+    }
+}
+
+/**
+ * Draws the nav item's pill at the rail's current width so the background and focus ring always
+ * keep their rounded ends while the rail animates; the content is clipped to the pill so labels
+ * reveal cleanly instead of bleeding past its edge.
+ */
+private fun Modifier.navPill(
+    railWidth: State<Dp>,
+    background: Color,
+    showFocusBorder: Boolean,
+): Modifier = drawWithContent {
+    val pillWidth = (railWidth.value.toPx() - 32.dp.toPx()).coerceIn(0f, size.width)
+    val radius = 12.dp.toPx()
+    if (background != Color.Transparent && pillWidth > 0f) {
+        drawRoundRect(
+            color = background,
+            topLeft = Offset.Zero,
+            size = Size(pillWidth, size.height),
+            cornerRadius = CornerRadius(radius),
+        )
+    }
+    if (pillWidth > 0f) {
+        val path = Path().apply {
+            addRoundRect(
+                RoundRect(
+                    rect = Rect(0f, 0f, pillWidth, size.height),
+                    cornerRadius = CornerRadius(radius),
+                )
+            )
+        }
+        clipPath(path) { this@drawWithContent.drawContent() }
+    }
+    if (showFocusBorder && pillWidth > 0f) {
+        val stroke = 2.dp.toPx()
+        val inset = stroke / 2f
+        drawRoundRect(
+            color = KawaDarkColors.focusRing,
+            topLeft = Offset(inset, inset),
+            size = Size(
+                (pillWidth - stroke).coerceAtLeast(0f),
+                (size.height - stroke).coerceAtLeast(0f),
+            ),
+            cornerRadius = CornerRadius((radius - inset).coerceAtLeast(0f)),
+            style = Stroke(width = stroke),
+        )
+    }
+}
+
+@Composable
+private fun ProfileNavItem(
+    profile: Profile,
+    labelAlpha: State<Float>,
+    railWidth: State<Dp>,
+    focusRequester: FocusRequester? = null,
+    onClick: () -> Unit,
+) {
+    TvClickable(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(52.dp),
+        focusRequester = focusRequester,
+    ) { focused ->
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .navPill(
+                    railWidth = railWidth,
+                    background = if (focused) KawaTheme.colors.surfaceFocused else Color.Transparent,
+                    showFocusBorder = focused,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.width(52.dp).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                ProfileAvatar(
+                    name = profile.name,
+                    colorIndex = profile.color,
+                    seed = profile.avatarSeed,
+                    size = 38.dp,
+                )
+            }
+            NavLabel(profile.name, labelAlpha, Modifier.weight(1f))
+            NavSelectorIcon(labelAlpha, Modifier.padding(end = 10.dp))
+        }
+    }
+}
+
+@Composable
+private fun SourceBadge(
+    sourceId: String,
+    label: String,
+    labelAlpha: State<Float>,
+    railWidth: State<Dp>,
+    focusRequester: FocusRequester? = null,
+    onClick: () -> Unit,
+) {
+    TvClickable(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(52.dp),
+        focusRequester = focusRequester,
+    ) { focused ->
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .navPill(
+                    railWidth = railWidth,
+                    background = if (focused) KawaTheme.colors.surfaceFocused else Color.Transparent,
+                    showFocusBorder = focused,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.width(52.dp).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                SourceAvatar(sourceId = sourceId, label = label, size = 38.dp)
+            }
+            NavLabel(label, labelAlpha, Modifier.weight(1f))
+            NavSelectorIcon(labelAlpha, Modifier.padding(end = 10.dp))
+        }
+    }
+}
+
+@Composable
+private fun SourcePickerDialog(
+    activeSourceId: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sourceRevision = Sources.revision
+    val allSources = remember(sourceRevision) { Sources.enabled }
+    val active = allSources.firstOrNull { it.id == activeSourceId } ?: allSources.firstOrNull()
+    val activeFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        delay(80)
+        runCatching { activeFocus.requestFocus() }
+    }
+    Dialog(
+        onDismissRequest = {
+            onDismiss()
+        },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        ProvideKawaDensity {
+            val colors = KawaTheme.colors
+            Box(Modifier.fillMaxSize().background(colors.window.copy(alpha = 0.72f))) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 100.dp, bottom = 34.dp)
+                        .width(360.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(colors.window.copy(alpha = 0.97f))
+                        .border(1.dp, colors.outlineStrong, RoundedCornerShape(16.dp))
+                        .padding(14.dp),
+                ) {
+                    Text(
+                        text = t("nav.source"),
+                        color = colors.textMuted,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                    allSources.forEach { source ->
+                        val selected = source.id == active?.id
+                        TvClickable(
+                            onClick = { onSelect(source.id) },
+                            modifier = Modifier.fillMaxWidth(),
+                            focusRequester = if (selected) activeFocus else null,
+                        ) { focused ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(NavItemShape)
+                                    .background(if (focused) colors.surfaceFocused else Color.Transparent)
+                                    .then(
+                                        if (focused) Modifier.border(
+                                            2.dp,
+                                            colors.focusRing,
+                                            NavItemShape
+                                        ) else Modifier
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                SourceAvatar(sourceId = source.id, label = source.displayName, size = 34.dp)
+                                Spacer(Modifier.width(14.dp))
+                                Text(
+                                    text = source.displayName,
+                                    color = if (focused) colors.text else colors.textSecondary,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavItem(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    labelAlpha: State<Float>,
+    railWidth: State<Dp>,
+    focusRequester: FocusRequester? = null,
+    onClick: () -> Unit,
+) {
+    TvClickable(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(52.dp),
+        focusRequester = focusRequester,
+    ) { focused ->
+        val colors = KawaTheme.colors
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .navPill(
+                    railWidth = railWidth,
+                    background = when {
+                        focused -> colors.surfaceFocused
+                        active -> colors.accent.copy(alpha = 0.16f)
+                        else -> Color.Transparent
+                    },
+                    showFocusBorder = focused,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.width(52.dp).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = when {
+                        active -> colors.accentBright
+                        focused -> colors.text
+                        else -> colors.textSecondary
+                    },
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+            NavLabel(label, labelAlpha, Modifier.weight(1f))
+        }
+    }
+}

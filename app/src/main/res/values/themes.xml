@@ -1,0 +1,6 @@
+<resources>
+
+    <style name="Theme.Kawa" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/kawa_window_background</item>
+    </style>
+</resources>

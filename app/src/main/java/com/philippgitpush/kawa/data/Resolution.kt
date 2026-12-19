@@ -1,0 +1,966 @@
+package com.philippgitpush.kawa.data
+
+import android.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import org.jsoup.Jsoup
+import java.net.URI
+import java.net.URLDecoder
+import java.security.KeyPairGenerator
+import java.security.MessageDigest
+import java.security.Signature
+import java.security.interfaces.ECPublicKey
+import java.security.spec.ECGenParameterSpec
+import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+
+private val REDIRECT_LOCATION_REGEX = Regex("window\\.location\\.href\\s*=\\s*['\"]([^'\"]+)['\"]")
+private val REDIRECT_REPLACE_REGEX = Regex("location\\.replace\\(\\s*['\"]([^'\"]+)['\"]")
+private val JSON_SCRIPT_REGEX =
+    Regex("<script\\s+type=[\"']application/json[\"']\\s*>(.*?)</script>", RegexOption.DOT_MATCHES_ALL)
+private val VO_BASE_REGEX = Regex("var\\s+base\\s*=\\s*['\"]([^'\"]+)['\"]")
+private val VIDMOLY_SOURCES_REGEX = Regex("sources:\\s*\\[\\{\\s*file:\\s*['\"]([^'\"]+)['\"]")
+private val TRACKS_BLOCK_REGEX = Regex("tracks:\\s*\\[(.*?)\\]", RegexOption.DOT_MATCHES_ALL)
+private val TRACK_OBJECT_REGEX = Regex("\\{[^}]*\\}")
+private val TRACK_FILE_REGEX = Regex("file:\\s*['\"]([^'\"]+)['\"]")
+private val TRACK_LABEL_REGEX = Regex("label:\\s*['\"]([^'\"]+)['\"]")
+private val DOOD_MD5_REGEX = Regex("/pass_md5/[^'\"\\s<]+")
+private val DOOD_TOKEN_REGEX = Regex("[?&]token=([A-Za-z0-9_-]+)")
+private val DOOD_ID_REGEX = Regex("/(e|d)/([A-Za-z0-9]+)")
+private val HLS_URL_REGEX = Regex("https?://[^'\"\\s<>]+?\\.m3u8[^'\"\\s<>]*")
+private val MP4_URL_REGEX = Regex("https?://[^'\"\\s<>]+?\\.mp4[^'\"\\s<>]*")
+private val HTML_TITLE_REGEX =
+    Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+
+fun isCloudflareChallenge(html: String): Boolean {
+    if (html.isBlank()) return false
+    return html.contains("Just a moment", ignoreCase = true) ||
+            html.contains("challenge-platform", ignoreCase = true) ||
+            html.contains("cf-chl-", ignoreCase = true) ||
+            html.contains("cf-turnstile", ignoreCase = true) ||
+            html.contains("challenges.cloudflare.com", ignoreCase = true) ||
+            html.contains("cf-browser-verification", ignoreCase = true) ||
+            html.contains("challenge-running", ignoreCase = true)
+}
+
+/** Handles a configurable verification gate (Altcha proof-of-work, Turnstile/browser fallback). */
+object GateHandler {
+    suspend fun handle(
+        html: String,
+        finalUrl: String,
+        baseUrl: String,
+        episodeReferer: String,
+        provider: String,
+        cfg: GateConfig,
+    ): String {
+        extractRedirect(html, finalUrl, cfg.redirectPatterns)?.let { return it }
+        val doc by lazy { Jsoup.parse(html, finalUrl) }
+
+        val form = cfg.formSelectors.firstNotNullOfOrNull { sel -> doc.selectFirst(sel) }
+        val csrf = cleanText(form?.selectFirst(cfg.csrfInputSelector)?.attr("value"))
+            ?: cleanText(doc.selectFirst(cfg.csrfMetaSelector)?.attr("content")).orEmpty()
+        val tInput = form?.selectFirst(cfg.tokenInputSelector)?.attr("value").orEmpty()
+        val urlToken = queryParam(finalUrl, cfg.tokenQueryParam).orEmpty()
+        val tToken = tInput.ifBlank { urlToken }
+
+        val tier = cleanText(doc.selectFirst(cfg.tierSelector)?.attr(cfg.tierAttr))
+            .orEmpty().lowercase()
+        val hasTurnstile = tier == cfg.turnstileTier.lowercase() ||
+                cfg.turnstileMarkers.any { html.contains(it, ignoreCase = true) } ||
+                (!tier.contains("altcha", ignoreCase = true) &&
+                        cfg.turnstileNoAltchaMarker.isNotBlank() &&
+                        html.contains(cfg.turnstileNoAltchaMarker, ignoreCase = true))
+        val hasAltcha = tier == cfg.altchaTier.lowercase() ||
+                (cfg.altchaMarker.isNotBlank() && html.contains(cfg.altchaMarker, ignoreCase = true))
+        runCatching {
+            android.util.Log.i(
+                "KawaPlay",
+                "gate tier=$tier turnstile=$hasTurnstile altcha=$hasAltcha form=${form != null} url=$finalUrl",
+            )
+        }
+
+        if (hasTurnstile) {
+            throw CaptchaRequiredException(finalUrl, episodeReferer, provider)
+        }
+        if (hasAltcha || form != null) {
+            val altchaUrl = cleanText(doc.selectFirst(cfg.altchaUrlSelector)?.attr(cfg.altchaUrlAttr))
+                ?: cfg.altchaDefaultUrl.replace("\${baseUrl}", baseUrl)
+            val submitUrl = cfg.altchaSubmitUrl.replace("\${baseUrl}", baseUrl)
+            val result = solveAltcha(
+                altchaUrl,
+                submitUrl,
+                finalUrl,
+                baseUrl,
+                episodeReferer,
+                csrf,
+                tToken,
+                cfg,
+            )
+            if (result != null) return result
+            if (hasAltcha) throw CaptchaRequiredException(finalUrl, episodeReferer, provider)
+        }
+        throw SourceException(cfg.failureMessage.replace("\${provider}", provider))
+    }
+
+    private suspend fun solveAltcha(
+        altchaUrl: String,
+        submitUrl: String,
+        finalUrl: String,
+        baseUrl: String,
+        episodeReferer: String,
+        csrf: String,
+        tToken: String,
+        cfg: GateConfig,
+    ): String? {
+        if (csrf.isBlank() || tToken.isBlank()) return null
+        return runCatchingSafe {
+            val body = Net.getText(
+                altchaUrl,
+                referer = finalUrl,
+                headers = mapOf(
+                    "Accept" to "application/json",
+                    "X-Requested-With" to "XMLHttpRequest",
+                ),
+            )
+            val o = JSONObject(body)
+            val algorithm = o.optString("algorithm", "SHA-256")
+            val challenge = o.optString("challenge")
+            val salt = o.optString("salt")
+            val signature = o.optString("signature")
+            val maxNumber = o.optLong("maxnumber", 100_000L).coerceIn(1_000L, 2_000_000L)
+            val number = withContext(Dispatchers.Default) { solveAltchaPow(salt, challenge, maxNumber) } ?: return null
+            val payload = JSONObject().apply {
+                put("algorithm", algorithm)
+                put("challenge", challenge)
+                put("number", number)
+                put("salt", salt)
+                put("signature", signature)
+            }.toString()
+            val encoded = Base64.encodeToString(payload.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+            val resp = Net.postForm(
+                url = submitUrl,
+                fields = mapOf("_token" to csrf, "t" to tToken, "altcha" to encoded),
+                referer = episodeReferer,
+                headers = mapOf("Origin" to originOf(baseUrl)),
+            )
+            val (respFinalUrl, respHtml) = resp.use {
+                it.request.url.toString() to it.body?.string().orEmpty()
+            }
+            if (!isSameHost(respFinalUrl, baseUrl)) return respFinalUrl
+            extractRedirect(respHtml, respFinalUrl, cfg.redirectPatterns)?.let { next ->
+                if (!isSameHost(next, baseUrl)) return next
+            }
+            null
+        }.getOrNull()
+    }
+
+    private fun solveAltchaPow(salt: String, target: String, maxNumber: Long): Long? {
+        if (salt.isBlank() || target.isBlank()) return null
+        val md = MessageDigest.getInstance("SHA-256")
+        val saltBytes = salt.toByteArray(Charsets.UTF_8)
+        val targetBytes = if (target.length == 64) decodeLowerHex(target) else null
+        val hexDigits = "0123456789abcdef"
+        val numberBytes = ByteArray(20)
+        val digestBuf = ByteArray(32)
+        for (i in 0L..maxNumber) {
+            md.reset()
+            md.update(saltBytes)
+            val len = writeDecimalBytes(i, numberBytes)
+            md.update(numberBytes, 0, len)
+            val read = md.digest(digestBuf, 0, digestBuf.size)
+            if (targetBytes != null) {
+                if (read == targetBytes.size && digestBuf.contentEquals(targetBytes)) return i
+            } else {
+                if (target.length != read * 2) continue
+                var match = true
+                for (b in 0 until read) {
+                    val v = digestBuf[b].toInt() and 0xFF
+                    if (hexDigits[v ushr 4] != target[b * 2] || hexDigits[v and 0x0F] != target[b * 2 + 1]) {
+                        match = false
+                        break
+                    }
+                }
+                if (match) return i
+            }
+        }
+        return null
+    }
+
+    private fun decodeLowerHex(value: String): ByteArray? {
+        val out = ByteArray(value.length / 2)
+        for (i in out.indices) {
+            val hi = lowerHexValue(value[i * 2])
+            val lo = lowerHexValue(value[i * 2 + 1])
+            if (hi < 0 || lo < 0) return null
+            out[i] = ((hi shl 4) or lo).toByte()
+        }
+        return out
+    }
+
+    private fun lowerHexValue(c: Char): Int = when (c) {
+        in '0'..'9' -> c - '0'
+        in 'a'..'f' -> c - 'a' + 10
+        else -> -1
+    }
+
+    private fun writeDecimalBytes(value: Long, out: ByteArray): Int {
+        if (value == 0L) {
+            out[0] = '0'.code.toByte()
+            return 1
+        }
+        var v = value
+        var idx = out.size
+        while (v > 0) {
+            idx--
+            out[idx] = ('0'.code + (v % 10).toInt()).toByte()
+            v /= 10
+        }
+        val len = out.size - idx
+        if (idx > 0) System.arraycopy(out, idx, out, 0, len)
+        return len
+    }
+
+    private fun extractRedirect(
+        html: String,
+        base: String,
+        patterns: List<RedirectPatternConfig>,
+    ): String? {
+        fun accept(candidate: String?): String? {
+            if (candidate == null) return null
+            val abs = absoluteUrl(base, candidate.trim()) ?: return null
+            return if (!isSameHost(abs, base)) abs else null
+        }
+        // Check all patterns in order: a same-host match must not hide a later external one.
+        for (pattern in patterns) {
+            val regex = runCatching { Regex(pattern.regex) }.getOrNull() ?: continue
+            val match = regex.find(html) ?: continue
+            val value = match.groupValues.getOrNull(pattern.group) ?: continue
+            accept(value)?.let { return it }
+        }
+        return null
+    }
+}
+
+fun originOf(url: String): String = runCatching {
+    val u = URI(url)
+    "${u.scheme}://${u.host}"
+}.getOrDefault(url.trimEnd('/'))
+
+fun isSameHost(url: String, other: String): Boolean {
+    val a = runCatching { URI(url).host }.getOrNull()?.lowercase() ?: return false
+    val b = runCatching { URI(other).host }.getOrNull()?.lowercase() ?: return false
+    return a == b || a.endsWith(".$b") || b.endsWith(".$a")
+}
+
+fun queryParam(url: String, name: String): String? = runCatching {
+    val qStart = url.indexOf('?')
+    if (qStart < 0) return null
+    var start = qStart + 1
+    val len = url.length
+    var end = url.indexOf('#', start)
+    if (end < 0) end = len
+    while (start < end) {
+        var amp = url.indexOf('&', start)
+        if (amp < 0 || amp > end) amp = end
+        val eq = url.indexOf('=', start)
+        if (eq in start until amp) {
+            if (eq - start == name.length && url.regionMatches(start, name, 0, name.length)) {
+                val raw = url.substring(eq + 1, amp)
+                return URLDecoder.decode(raw, "UTF-8")
+            }
+        } else if (amp - start == name.length && url.regionMatches(start, name, 0, name.length)) {
+            return ""
+        }
+        start = amp + 1
+    }
+    null
+}.getOrNull()
+
+/** Resolves hoster pages (VOE, Vidmoly, Filemoon/Byse, Doodstream, generic) into a playable stream. */
+object Hosts {
+    suspend fun resolve(url: String, referer: String?, provider: String): ResolvedStream {
+        if (!isHttpUrl(url)) throw SourceException(
+            "$provider: ${
+                t("stream.invalid_address")
+            }"
+        )
+        val host = runCatching { URI(url).host?.lowercase() }.getOrNull().orEmpty()
+        if (host.isBlank() || isLocalHost(host)) throw SourceException(
+            "$provider: ${
+                t("stream.invalid_address")
+            }"
+        )
+        WebBridge.resolve(url)?.let { bridged ->
+            if (isHttpUrl(bridged.url)) {
+                runCatching { android.util.Log.i("KawaPlay", "hosts using webview stream for $url") }
+                return validateStream(bridged, provider)
+            }
+        }
+        runCatching { android.util.Log.i("KawaPlay", "hosts resolve host=$host url=$url provider=$provider") }
+        val resolved = try {
+            when {
+                host.contains("voe.") || host.contains("jilliandescribe") || host.contains("allisonargueworker") ->
+                    resolveVoe(url, referer, provider)
+
+                host.contains("vidmoly") -> resolveVidmoly(url, referer, provider)
+                host.contains("dood") || host.contains("playmogo") || host.contains("dsvplay") ||
+                        host.contains("myvidplay") || host.contains("do7go") || host.contains("d000d") ||
+                        host.contains("vide0.net") || host.contains("doodstream") ->
+                    resolveDood(url, referer, provider)
+
+                host.contains("filemoon") || host.contains("byse") || host.contains("bxpway") ->
+                    resolveFilemoon(url, referer, provider)
+
+                else -> resolveGeneric(url, referer, provider)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: CaptchaRequiredException) {
+            throw e
+        } catch (e: SourceException) {
+            throw e
+        } catch (e: Exception) {
+            throw SourceException(
+                "$provider: ${
+                    e.message ?: t("common.stream_load_failed")
+                }", e
+            )
+        }
+        return validateStream(resolved, provider)
+    }
+
+    private fun validateStream(stream: ResolvedStream, provider: String): ResolvedStream {
+        val url = stream.url.trim()
+        if (!isHttpUrl(url)) throw SourceException("$provider: ${t("stream.invalid_url")}")
+        return stream.copy(
+            url = url,
+            subtitles = stream.subtitles.filter { isHttpUrl(it.url) },
+            thumbnail = stream.thumbnail?.takeIf { isHttpUrl(it) },
+        )
+    }
+
+    // ------------------------------------------------------------------ VOE
+
+    private suspend fun resolveVoe(url: String, referer: String?, provider: String): ResolvedStream {
+        var current = url
+        var page = Net.fetchRaw(current, referer = referer, httpClient = Net.hostClient)
+        for (i in 0 until 5) {
+            if (page.html.contains("type=\"application/json\"") || page.html.contains("type='application/json'")) break
+            val js = REDIRECT_LOCATION_REGEX.find(page.html)?.groupValues?.get(1)
+                ?: REDIRECT_REPLACE_REGEX.find(page.html)?.groupValues?.get(1)
+                ?: break
+            val next = absoluteUrl(page.finalUrl, js) ?: break
+            if (next == current) break
+            current = next
+            page = Net.fetchRaw(current, referer = referer, httpClient = Net.hostClient)
+        }
+        if (isCloudflareChallenge(page.html)) throw CaptchaRequiredException(current, referer, provider)
+
+        val json = JSON_SCRIPT_REGEX
+            .findAll(page.html)
+            .mapNotNull { VoeDecoder.decode(it.groupValues[1].trim()) }
+            .firstOrNull { it.has("source") || it.has("captions") }
+            ?: throw SourceException(t("resolution.voe_stream_data_not_found"))
+
+        val source = json.optString("source")
+            .ifBlank { throw SourceException(t("resolution.voe_no_stream_url")) }
+        val base = VO_BASE_REGEX.find(page.html)?.groupValues?.get(1).orEmpty()
+        val subtitles = ArrayList<SubtitleTrack>()
+        val captions = json.optJSONArray("captions")
+        if (captions != null) {
+            for (i in 0 until captions.length()) {
+                val c = captions.optJSONObject(i) ?: continue
+                val file = c.optString("file")
+                val label = c.optString("label").ifBlank { t("common.subtitles") }
+                val full = absoluteUrl(page.finalUrl, file)
+                    ?: absoluteUrl(base.ifBlank { page.finalUrl }, file)
+                    ?: continue
+                subtitles.add(SubtitleTrack(full, label, languageFromLabel(label)))
+            }
+        }
+        val thumb = json.optString("thumbnail").takeIf { it.startsWith("http") }
+        return ResolvedStream(
+            url = source,
+            headers = mapOf("Referer" to page.finalUrl, "User-Agent" to Net.UA),
+            isHls = source.contains(".m3u8") || source.contains("/hls"),
+            subtitles = subtitles,
+            thumbnail = thumb,
+        )
+    }
+
+    // -------------------------------------------------------------- Vidmoly
+
+    private suspend fun resolveVidmoly(url: String, referer: String?, provider: String): ResolvedStream {
+        val page = Net.fetchRaw(url, referer = referer ?: "https://vidmoly.to/", httpClient = Net.hostClient)
+        if (isCloudflareChallenge(page.html)) throw CaptchaRequiredException(url, referer, provider)
+        val match = VIDMOLY_SOURCES_REGEX.find(page.html)
+            ?: throw SourceException(t("resolution.vidmoly_no_stream_url"))
+        val subtitles = ArrayList<SubtitleTrack>()
+        val tracksBlock = TRACKS_BLOCK_REGEX.find(page.html)?.groupValues?.get(1).orEmpty()
+        for (track in TRACK_OBJECT_REGEX.findAll(tracksBlock)) {
+            val t = track.value
+            val file = TRACK_FILE_REGEX.find(t)?.groupValues?.get(1) ?: continue
+            val label = TRACK_LABEL_REGEX.find(t)?.groupValues?.get(1) ?: t("common.subtitles")
+            val full = absoluteUrl(page.finalUrl, file) ?: continue
+            subtitles.add(SubtitleTrack(full, label, languageFromLabel(label)))
+        }
+        return ResolvedStream(
+            url = match.groupValues[1],
+            headers = mapOf("Referer" to page.finalUrl, "User-Agent" to Net.UA),
+            isHls = match.groupValues[1].contains(".m3u8"),
+            subtitles = subtitles,
+        )
+    }
+
+    // ----------------------------------------------------------- Doodstream
+
+    private suspend fun resolveDood(url: String, referer: String?, provider: String): ResolvedStream {
+        val embedUrl = url.replace("/d/", "/e/")
+        WebBridge.resolve(embedUrl)?.let { bridged ->
+            runCatching { android.util.Log.i("KawaPlay", "dood using webview stream for $embedUrl") }
+            return bridged
+        }
+        val page = Net.fetchRaw(embedUrl, referer = referer, httpClient = Net.hostClient)
+        val challenge = isCloudflareChallenge(page.html)
+        runCatching {
+            val title = HTML_TITLE_REGEX.find(page.html)?.groupValues?.get(1)?.let(::cleanText).orEmpty()
+            android.util.Log.i(
+                "KawaPlay",
+                "dood code=${page.code} len=${page.html.length} challenge=$challenge final=${page.finalUrl} title=${
+                    title.take(
+                        80
+                    )
+                }",
+            )
+        }
+        if (page.code == 403 || page.code == 503 || challenge) {
+            val finalEmbed = page.finalUrl.ifBlank { embedUrl }
+            if (finalEmbed != embedUrl) {
+                WebBridge.resolve(finalEmbed)?.let { bridged ->
+                    runCatching { android.util.Log.i("KawaPlay", "dood using webview stream for $finalEmbed") }
+                    return bridged
+                }
+            }
+            throw CaptchaRequiredException(finalEmbed, referer, provider)
+        }
+        val html = page.html
+        val md5Path = DOOD_MD5_REGEX.find(html)?.value
+            ?: throw SourceException("$provider: ${t("stream.not_found")}")
+        val finalUrl = page.finalUrl
+        val base = originOf(finalUrl)
+        val md5Url = absoluteUrl(finalUrl, md5Path) ?: (base + md5Path)
+        val prefix = Net.getText(
+            md5Url,
+            referer = finalUrl,
+            headers = mapOf("Accept" to "*/*", "Range" to "bytes=0-"),
+        ).trim()
+        if (prefix.isBlank() || !prefix.startsWith("http")) throw SourceException(
+            "$provider: ${
+                t("stream.url_invalid")
+            }"
+        )
+        val token = DOOD_TOKEN_REGEX.find(html)?.groupValues?.get(1)
+            ?: md5Path.substringAfterLast("/")
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+        val hash = buildString { repeat(10) { append(alphabet.random()) } }
+        val videoUrl = prefix + hash + "?token=$token&expiry=" + System.currentTimeMillis()
+        return ResolvedStream(
+            url = videoUrl,
+            headers = mapOf("Referer" to finalUrl, "User-Agent" to Net.UA, "Accept" to "*/*"),
+            isHls = false,
+        )
+    }
+
+    // ------------------------------------------------- Filemoon / Byse (new)
+
+    private suspend fun resolveFilemoon(url: String, referer: String?, provider: String): ResolvedStream {
+        val idMatch = DOOD_ID_REGEX.find(url)
+            ?: throw SourceException("$provider: ${t("resolution.invalid_link")}")
+        val linkType = idMatch.groupValues[1]
+        val videoId = idMatch.groupValues[2]
+        val origin = originOf(url)
+        val apiPrefix = if (linkType == "e") "embed/" else ""
+        val baseHeaders = mapOf(
+            "Referer" to url,
+            "Origin" to origin,
+            "Accept" to "application/json, text/plain, */*",
+        )
+
+        val (detailsBody, captchaRequired) = coroutineScope {
+            val detailsJob = async {
+                Net.getText("$origin/api/videos/$videoId/${apiPrefix}details", referer = url, headers = baseHeaders)
+            }
+            val settingsJob = async {
+                runCatchingSafe {
+                    val settings = Net.getText(
+                        "$origin/api/videos/$videoId/${apiPrefix}settings",
+                        referer = url,
+                        headers = baseHeaders
+                    )
+                    JSONObject(settings).optBoolean("captcha_required", false)
+                }.getOrDefault(false)
+            }
+            detailsJob.await() to settingsJob.await()
+        }
+        val embedFrame = JSONObject(detailsBody).optString("embed_frame_url")
+            .ifBlank { throw SourceException("$provider: ${t("resolution.embed_address_missing")}") }
+        val playbackDomain = originOf(embedFrame)
+
+        val challengeResp = Net.postEmpty(
+            url = "$playbackDomain/api/videos/access/challenge",
+            referer = embedFrame,
+            headers = mapOf("Origin" to playbackDomain, "Content-Type" to "application/json"),
+        )
+        val challengeBody = challengeResp.use { it.body?.string().orEmpty() }
+        val challenge = JSONObject(challengeBody)
+        val challengeId = challenge.optString("challenge_id")
+        val nonce = challenge.optString("nonce")
+        if (challengeId.isBlank() || nonce.isBlank()) throw SourceException(
+            "$provider: ${
+                t("resolution.challenge_failed")
+            }"
+        )
+
+        var viewerId = UUID.randomUUID().toString().replace("-", "")
+        var deviceId = UUID.randomUUID().toString().replace("-", "")
+        val attestation = generateAttestation(nonce)
+
+        val attestPayload = JSONObject().apply {
+            put("viewer_id", viewerId)
+            put("device_id", deviceId)
+            put("challenge_id", challengeId)
+            put("nonce", nonce)
+            put("signature", attestation.first)
+            put("public_key", attestation.second)
+            put("client", JSONObject().apply {
+                put("user_agent", Net.UA)
+                put("architecture", "x86")
+                put("bitness", "64")
+                put("platform", "Windows")
+                put("platform_version", "10.0.0")
+                put("pixel_ratio", 1.0)
+                put("screen_width", 1920)
+                put("screen_height", 1080)
+                put("languages", JSONArray().put("en-US"))
+            })
+            put("storage", JSONObject().apply {
+                put("cookie", viewerId)
+                put("local_storage", viewerId)
+                put("indexed_db", "$viewerId:$deviceId")
+                put("cache_storage", "$viewerId:$deviceId")
+            })
+            put("attributes", JSONObject().put("entropy", "high"))
+        }
+        val attestResp = Net.postJson(
+            url = "$playbackDomain/api/videos/access/attest",
+            json = attestPayload.toString(),
+            referer = embedFrame,
+            headers = mapOf("Origin" to playbackDomain),
+        )
+        val attestBody = attestResp.use { it.body?.string().orEmpty() }
+        val attestJson = JSONObject(attestBody)
+        val token = attestJson.optString("token")
+            .ifBlank { throw SourceException("$provider: ${t("resolution.attest_failed")}") }
+        viewerId = attestJson.optString("viewer_id", viewerId)
+        deviceId = attestJson.optString("device_id", deviceId)
+        val confidence = attestJson.opt("confidence") as? Number ?: 0.0
+
+        val fingerprint = JSONObject().apply {
+            put("token", token)
+            put("viewer_id", viewerId)
+            put("device_id", deviceId)
+            put("confidence", confidence)
+        }
+        val playbackHeaders = mutableMapOf(
+            "Origin" to playbackDomain,
+            "X-Embed-Parent" to url,
+            "Content-Type" to "application/json",
+        )
+
+        if (captchaRequired) {
+            val captchaResp = Net.postJson(
+                url = "$playbackDomain/api/videos/$videoId/embed/captcha",
+                json = JSONObject().put("fingerprint", fingerprint).toString(),
+                referer = embedFrame,
+                headers = playbackHeaders,
+            )
+            val capBody = captchaResp.use { it.body?.string().orEmpty() }
+            val capJson = JSONObject(capBody)
+            val powNonce = capJson.optString("pow_nonce")
+            val difficulty = capJson.optInt("pow_difficulty", 16)
+            val powToken = capJson.optString("pow_token")
+            if (powNonce.isBlank() || powToken.isBlank()) throw SourceException(
+                "$provider: ${
+                    t("resolution.proof_of_work_missing")
+                }"
+            )
+            val solution = solvePowAsync(powNonce, difficulty)
+            val verifyResp = Net.postJson(
+                url = "$playbackDomain/api/videos/$videoId/embed/captcha/verify",
+                json = JSONObject().apply {
+                    put("pow_token", powToken)
+                    put("solution", solution)
+                    put("fingerprint", fingerprint)
+                }.toString(),
+                referer = embedFrame,
+                headers = playbackHeaders,
+            )
+            val verifyBody = verifyResp.use { it.body?.string().orEmpty() }
+            val captchaToken = JSONObject(verifyBody).optString("token")
+            if (captchaToken.isBlank()) throw SourceException(
+                "$provider: ${
+                    t("resolution.captcha_verification_failed")
+                }"
+            )
+            playbackHeaders["X-Captcha-Token"] = captchaToken
+        }
+
+        val playbackResp = Net.postJson(
+            url = "$playbackDomain/api/videos/$videoId/embed/playback",
+            json = JSONObject().put("fingerprint", fingerprint).toString(),
+            referer = embedFrame,
+            headers = playbackHeaders,
+        )
+        val playbackBody = playbackResp.use { it.body?.string().orEmpty() }
+        val playback = JSONObject(playbackBody).optJSONObject("playback")
+            ?: throw SourceException("$provider: ${t("resolution.playback_data_missing")}")
+
+        val decrypted = decryptPlayback(playback)
+        val json = JSONObject(decrypted)
+        val sources =
+            json.optJSONArray("sources") ?: throw SourceException("$provider: ${t("source.none")}")
+        val first = sources.optJSONObject(0) ?: throw SourceException("$provider: ${t("source.none")}")
+        val streamUrl = first.optString("url")
+            .ifBlank { throw SourceException("$provider: ${t("stream.no_url")}") }
+
+        val subtitles = ArrayList<SubtitleTrack>()
+        val subs = json.optJSONArray("subtitles") ?: json.optJSONArray("captions")
+        if (subs != null) {
+            for (i in 0 until subs.length()) {
+                val s = subs.optJSONObject(i) ?: continue
+                val file = s.optString("url").ifBlank { s.optString("file") }
+                val label =
+                    s.optString("label").ifBlank { s.optString("language").ifBlank { t("common.subtitles") } }
+                val full = absoluteUrl(embedFrame, file) ?: continue
+                subtitles.add(SubtitleTrack(full, label, languageFromLabel(label)))
+            }
+        }
+
+        return ResolvedStream(
+            url = streamUrl,
+            headers = mapOf(
+                "Referer" to embedFrame,
+                "Origin" to playbackDomain,
+                "User-Agent" to Net.UA,
+            ),
+            isHls = streamUrl.contains(".m3u8"),
+            subtitles = subtitles,
+        )
+    }
+
+    private fun generateAttestation(nonce: String): Pair<String, JSONObject> {
+        val kpg = KeyPairGenerator.getInstance("EC")
+        kpg.initialize(ECGenParameterSpec("secp256r1"))
+        val kp = kpg.generateKeyPair()
+        val pub = kp.public as ECPublicKey
+        val x = b64Url(pub.w.affineX.toByteArray().stripLeadingZero())
+        val y = b64Url(pub.w.affineY.toByteArray().stripLeadingZero())
+        val signer = Signature.getInstance("SHA256withECDSA")
+        signer.initSign(kp.private)
+        signer.update(nonce.toByteArray(Charsets.UTF_8))
+        val der = signer.sign()
+        val raw = derToRaw(der)
+        val jwk = JSONObject().apply {
+            put("crv", "P-256")
+            put("ext", true)
+            put("key_ops", JSONArray().put("verify"))
+            put("kty", "EC")
+            put("x", x)
+            put("y", y)
+        }
+        return b64Url(raw) to jwk
+    }
+
+    private fun derToRaw(der: ByteArray): ByteArray {
+        var offset = 2
+        val rLen = der[offset + 1].toInt()
+        val r = der.copyOfRange(offset + 2, offset + 2 + rLen).stripLeadingZero()
+        offset += 2 + rLen
+        val sLen = der[offset + 1].toInt()
+        val s = der.copyOfRange(offset + 2, offset + 2 + sLen).stripLeadingZero()
+        val raw = ByteArray(64)
+        System.arraycopy(r, 0, raw, 32 - r.size, r.size)
+        System.arraycopy(s, 0, raw, 64 - s.size, s.size)
+        return raw
+    }
+
+    private fun ByteArray.stripLeadingZero(): ByteArray =
+        if (isNotEmpty() && this[0] == 0.toByte()) copyOfRange(1, size) else this
+
+    private fun decryptPlayback(data: JSONObject): String {
+        val iv = b64UrlDecode(data.getString("iv"))
+        val payload = b64UrlDecode(data.getString("payload"))
+        val keyParts = data.optJSONArray("key_parts") ?: throw SourceException(t("resolution.key_missing"))
+        val version = data.optString("version").toIntOrNull()
+        val (p1, p2) = if (version != null && version in 1..20 && keyParts.length() >= 30) {
+            Pair(
+                b64UrlDecode(keyParts.getString(version - 1)),
+                b64UrlDecode(keyParts.getString((31 - version) - 1)),
+            )
+        } else if (keyParts.length() >= 2) {
+            Pair(b64UrlDecode(keyParts.getString(0)), b64UrlDecode(keyParts.getString(1)))
+        } else {
+            throw SourceException(t("resolution.too_few_key_parts"))
+        }
+        val key = ByteArray(p1.size + p2.size)
+        System.arraycopy(p1, 0, key, 0, p1.size)
+        System.arraycopy(p2, 0, key, p1.size, p2.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
+        return String(cipher.doFinal(payload), Charsets.UTF_8)
+    }
+
+    private fun b64Url(bytes: ByteArray): String =
+        Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+
+    private fun b64UrlDecode(value: String): ByteArray {
+        var s = value.replace('-', '+').replace('_', '/')
+        while (s.length % 4 != 0) s += "="
+        return Base64.decode(s, Base64.NO_WRAP)
+    }
+
+    // ------------------------------------------------------------- Generic
+
+    private suspend fun resolveGeneric(url: String, referer: String?, provider: String): ResolvedStream {
+        val page = Net.fetchRaw(url, referer = referer, httpClient = Net.hostClient)
+        if (isCloudflareChallenge(page.html)) throw CaptchaRequiredException(page.finalUrl, referer, provider)
+        // Try VOE-style JSON first (alias domains)
+        JSON_SCRIPT_REGEX
+            .findAll(page.html)
+            .mapNotNull { VoeDecoder.decode(it.groupValues[1].trim()) }
+            .firstOrNull { it.has("source") }
+            ?.let { json ->
+                val source = json.optString("source")
+                if (source.isNotBlank()) {
+                    return ResolvedStream(
+                        url = source,
+                        headers = mapOf("Referer" to page.finalUrl, "User-Agent" to Net.UA),
+                        isHls = source.contains(".m3u8"),
+                    )
+                }
+            }
+        val hls = HLS_URL_REGEX.find(page.html)?.value
+        if (hls != null) {
+            return ResolvedStream(hls, mapOf("Referer" to page.finalUrl, "User-Agent" to Net.UA), isHls = true)
+        }
+        val mp4 = MP4_URL_REGEX.find(page.html)?.value
+        if (mp4 != null) {
+            return ResolvedStream(mp4, mapOf("Referer" to page.finalUrl, "User-Agent" to Net.UA), isHls = false)
+        }
+        val iframe = Jsoup.parse(page.html, page.finalUrl).selectFirst("iframe[src]")?.attr("src")
+        if (!iframe.isNullOrBlank()) {
+            val next = absoluteUrl(page.finalUrl, iframe)
+            if (next != null && !isSameHost(next, page.finalUrl)) {
+                return resolve(next, page.finalUrl, provider)
+            }
+        }
+        throw SourceException(t("resolution.provider_not_supported", provider))
+    }
+
+    private fun languageFromLabel(label: String): String? {
+        val l = label.lowercase()
+        return when {
+            l.contains("german") || l.contains("deutsch") || l == "de" || l.startsWith("de-") -> "de"
+            l.contains("english") || l.contains("englisch") || l == "en" || l.startsWith("en-") -> "en"
+            else -> null
+        }
+    }
+
+    // --------------------------------------------------- Filemoon PoW (BLAKE3-like)
+
+    private const val BE = 512
+    private const val LT = BE - 1
+    private const val DR = 2
+    private const val LR = -1640531535
+    private const val HR = -2048144777
+
+    private fun rotl(t: Int, e: Int): Int = (t shl e) or (t ushr (32 - e))
+
+    private fun writeDecimalBytes(value: Long, out: ByteArray): Int {
+        if (value == 0L) {
+            out[0] = '0'.code.toByte()
+            return 1
+        }
+        var v = value
+        var idx = out.size
+        while (v > 0) {
+            idx--
+            out[idx] = ('0'.code + (v % 10).toInt()).toByte()
+            v /= 10
+        }
+        val len = out.size - idx
+        if (idx > 0) System.arraycopy(out, idx, out, 0, len)
+        return len
+    }
+
+    private fun ye(t: IntArray) {
+        t[0] = t[0] + t[1]
+        t[3] = rotl(t[3] xor t[0], 16)
+        t[2] = t[2] + t[3]
+        t[1] = rotl(t[1] xor t[2], 12)
+        t[0] = t[0] + t[1]
+        t[3] = rotl(t[3] xor t[0], 8)
+        t[2] = t[2] + t[3]
+        t[1] = rotl(t[1] xor t[2], 7)
+    }
+
+    private fun gr(t: ByteArray, len: Int, e: IntArray, r: IntArray, n: IntArray): IntArray {
+        e[0] = 1779033703
+        e[1] = -1150833019
+        e[2] = 1013904242
+        e[3] = -1521486534
+        for (i in 0 until len) {
+            val b = t[i].toInt() and 0xFF
+            e[0] = e[0] + b
+            e[0] = rotl(e[0], 7)
+            ye(e)
+        }
+        for (i in 0 until 8) ye(e)
+        for (i in 0 until BE) {
+            ye(e)
+            r[i] = e[0] xor e[2]
+        }
+        for (i in 0 until DR) {
+            for (s in 0 until BE) {
+                val a = r[s] and LT
+                var c = r[s] + r[a]
+                c = rotl(c, 13)
+                c = c xor (r[(s + 1) and LT] * LR)
+                r[s] = c
+                e[0] = e[0] xor c
+                ye(e)
+            }
+        }
+        val o = BE / 8
+        for (i in 0 until 8) {
+            ye(e)
+            var s = e[0]
+            val a = i * o
+            for (c in 0 until o) {
+                val d = r[a + c]
+                s = s + d
+                s = rotl(s, 5)
+                s = s xor (d * HR)
+            }
+            n[i] = s xor e[2]
+        }
+        return n
+    }
+
+    private fun leadingZeros(t: IntArray): Int {
+        var e = 0
+        for (n in t) {
+            if (n == 0) {
+                e += 32
+                continue
+            }
+            return e + Integer.numberOfLeadingZeros(n)
+        }
+        return e
+    }
+
+    private suspend fun solvePowAsync(nonce: String, difficulty: Int): String =
+        withContext(Dispatchers.Default) {
+            if (difficulty <= 0) return@withContext "0"
+            val cores = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
+            val found = java.util.concurrent.atomic.AtomicReference<String?>(null)
+            val prefixBytes = "$nonce:".toByteArray(Charsets.ISO_8859_1)
+            val threads = (0 until cores).map { worker ->
+                Thread {
+                    var s = worker.toLong()
+                    val buf = ByteArray(prefixBytes.size + 20)
+                    System.arraycopy(prefixBytes, 0, buf, 0, prefixBytes.size)
+                    val digits = ByteArray(20)
+                    val e = IntArray(4)
+                    val r = IntArray(BE)
+                    val n = IntArray(8)
+                    try {
+                        while (found.get() == null && !Thread.currentThread().isInterrupted) {
+                            val dLen = writeDecimalBytes(s, digits)
+                            System.arraycopy(digits, 0, buf, prefixBytes.size, dLen)
+                            val d = gr(buf, prefixBytes.size + dLen, e, r, n)
+                            if (leadingZeros(d) >= difficulty) {
+                                found.compareAndSet(null, s.toString())
+                                break
+                            }
+                            s += cores
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }.apply {
+                    isDaemon = true
+                    name = "kawa-pow-$worker"
+                    start()
+                }
+            }
+            try {
+                val deadline = System.currentTimeMillis() + 45_000
+                while (found.get() == null && System.currentTimeMillis() < deadline) {
+                    kotlinx.coroutines.delay(20)
+                }
+                found.get() ?: throw SourceException(t("resolution.proof_of_work_timeout"))
+            } finally {
+                threads.forEach { runCatching { it.interrupt() } }
+            }
+        }
+}
+
+/** VOE's obfuscated JSON payload decoder. */
+object VoeDecoder {
+    private val patterns = listOf("@$", "^^", "~@", "%?", "*~", "!!", "#&")
+
+    fun decode(encoded: String): JSONObject? = runCatching {
+        var s = rot13(encoded)
+        for (p in patterns) s = s.replace(p, "_")
+        s = s.replace("_", "")
+        val step1 = decodeBase64(s)
+        val step2Bytes = ByteArray(step1.size)
+        for (i in step1.indices) {
+            step2Bytes[step1.size - 1 - i] = (step1[i].toInt() - 3).toByte()
+        }
+        val step3 = String(decodeBase64(String(step2Bytes, Charsets.ISO_8859_1)), Charsets.UTF_8)
+        JSONObject(step3)
+    }.getOrNull()
+
+    private fun decodeBase64(s: String): ByteArray {
+        val cleaned = s.trim()
+        val noNewlines = if (cleaned.indexOf('\n') >= 0 || cleaned.indexOf('\r') >= 0) {
+            buildString(cleaned.length) {
+                for (c in cleaned) if (c != '\n' && c != '\r') append(c)
+            }
+        } else {
+            cleaned
+        }
+        return runCatching { Base64.decode(noNewlines, Base64.DEFAULT) }
+            .getOrElse { Base64.decode(noNewlines, Base64.URL_SAFE) }
+    }
+
+    private fun rot13(input: String): String = buildString(input.length) {
+        for (c in input) {
+            append(
+                when (c) {
+                    in 'A'..'Z' -> ((c - 'A' + 13) % 26 + 'A'.code).toChar()
+                    in 'a'..'z' -> ((c - 'a' + 13) % 26 + 'a'.code).toChar()
+                    else -> c
+                }
+            )
+        }
+    }
+}
