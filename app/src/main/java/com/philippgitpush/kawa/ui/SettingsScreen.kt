@@ -80,11 +80,14 @@ import com.philippgitpush.kawa.data.Net
 import com.philippgitpush.kawa.data.PerfOverlayPrefs
 import com.philippgitpush.kawa.data.RequestOverlayPrefs
 import com.philippgitpush.kawa.data.ServerCache
+import com.philippgitpush.kawa.data.AppUpdater
+import com.philippgitpush.kawa.data.KawaUpdate
 import com.philippgitpush.kawa.data.SkipIntroPrefs
 import com.philippgitpush.kawa.data.Source
 import com.philippgitpush.kawa.data.SourceRepositories
 import com.philippgitpush.kawa.data.Sources
 import com.philippgitpush.kawa.data.Store
+import com.philippgitpush.kawa.data.UpdatePrefs
 import com.philippgitpush.kawa.data.t
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -98,16 +101,12 @@ private val SettingsControlShape = RoundedCornerShape(12.dp)
 
 enum class SettingsTab(val icon: ImageVector) {
     GENERAL(KawaIcons.User),
-    PLAYER(KawaIcons.Play),
-    NETWORK(KawaIcons.World),
     SOURCES(KawaIcons.Server),
     ADVANCED(KawaIcons.Terminal);
 
     val label: String
         get() = when (this) {
-            GENERAL -> t("settings.tab.profile")
-            PLAYER -> t("settings.tab.general")
-            NETWORK -> t("settings.tab.network")
+            GENERAL -> t("settings.tab.general")
             SOURCES -> t("settings.tab.sources")
             ADVANCED -> t("settings.tab.advanced")
         }
@@ -185,6 +184,21 @@ private class SettingsMemory {
 
 private val settingsMemories = HashMap<Long, SettingsMemory>()
 
+private object SettingsDebugPrefs {
+    private const val PREFS = "kawa_settings"
+    private const val KEY_ADVANCED_UNLOCKED = "advanced_unlocked"
+    private val prefs by lazy {
+        KawaApp.instance.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    }
+
+    fun isUnlocked(): Boolean =
+        runCatching { prefs.getBoolean(KEY_ADVANCED_UNLOCKED, false) }.getOrDefault(false)
+
+    fun setUnlocked(value: Boolean) {
+        runCatching { prefs.edit().putBoolean(KEY_ADVANCED_UNLOCKED, value).apply() }
+    }
+}
+
 private class SettingsFocusController(val gridState: LazyGridState) {
     private val requesters = HashMap<Int, FocusRequester>()
     private var focusJob: Job? = null
@@ -252,7 +266,19 @@ fun SettingsScreen(
     var profile by remember { mutableStateOf(Store.activeProfile()) }
     var editingProfile by remember { mutableStateOf(false) }
     val memory = remember(profile.id) { settingsMemories.getOrPut(profile.id) { SettingsMemory() } }
-    var activeTab by remember(profile.id) { mutableStateOf(initialTab ?: memory.activeTab) }
+    var advancedUnlocked by remember { mutableStateOf(SettingsDebugPrefs.isUnlocked()) }
+    var generalTabTaps by remember { mutableIntStateOf(0) }
+    var advancedTabTaps by remember { mutableIntStateOf(0) }
+    var activeTab by remember(profile.id) {
+        mutableStateOf(
+            (initialTab ?: memory.activeTab).let {
+                if (it == SettingsTab.ADVANCED && !advancedUnlocked) SettingsTab.GENERAL else it
+            }
+        )
+    }
+    val visibleTabs = remember(advancedUnlocked) {
+        SettingsTab.values().filter { it != SettingsTab.ADVANCED || advancedUnlocked }
+    }
     val context = LocalContext.current
     val debuggable = remember {
         (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
@@ -261,21 +287,15 @@ fun SettingsScreen(
     val contentReturn = LocalContentFocusReturn.current
     val scope = rememberCoroutineScope()
 
-    val profileListState = rememberLazyGridState()
-    val playerListState = rememberLazyGridState()
-    val networkListState = rememberLazyGridState()
+    val generalListState = rememberLazyGridState()
     val sourceListState = rememberLazyGridState()
     val advancedListState = rememberLazyGridState()
-    val profileController = remember(profileListState) { SettingsFocusController(profileListState) }
-    val playerController = remember(playerListState) { SettingsFocusController(playerListState) }
-    val networkController = remember(networkListState) { SettingsFocusController(networkListState) }
+    val generalController = remember(generalListState) { SettingsFocusController(generalListState) }
     val sourcesController = remember(sourceListState) { SettingsFocusController(sourceListState) }
     val advancedController = remember(advancedListState) { SettingsFocusController(advancedListState) }
 
     fun controllerFor(tab: SettingsTab): SettingsFocusController = when (tab) {
-        SettingsTab.GENERAL -> profileController
-        SettingsTab.PLAYER -> playerController
-        SettingsTab.NETWORK -> networkController
+        SettingsTab.GENERAL -> generalController
         SettingsTab.SOURCES -> sourcesController
         SettingsTab.ADVANCED -> advancedController
     }
@@ -289,23 +309,14 @@ fun SettingsScreen(
         buildSourcesFocusLayout(repoCount, sourceCount)
     }
 
-    profileController.itemIndices = remember { listOf(1, 2) }
-    playerController.itemIndices = remember { listOf(1, 3) }
-    networkController.itemIndices = remember { listOf(1) }
+    generalController.itemIndices = remember { listOf(3, 4, 5, 7, 8) }
     sourcesController.itemIndices = sourceItemIndices
-    advancedController.itemIndices = remember(debuggable) {
-        if (debuggable) listOf(1, 2, 4) else listOf(1, 2)
+    advancedController.itemIndices = remember { listOf(1, 2, 3, 4, 6) }
+    val generalCells = remember {
+        targetCells(generalController, computeGridCells(total = 9, fullWidth = setOf(0, 1, 2, 6)))
     }
-    val profileCells = remember { targetCells(profileController, computeGridCells(total = 3, fullWidth = setOf(0))) }
-    val playerCells = remember { targetCells(playerController, computeGridCells(total = 4, fullWidth = setOf(0, 2))) }
-    val networkCells = remember { targetCells(networkController, computeGridCells(total = 2, fullWidth = setOf(0))) }
-    val advancedCells = remember(debuggable) {
-        val layout = if (debuggable) {
-            computeGridCells(total = 5, fullWidth = setOf(0, 3))
-        } else {
-            computeGridCells(total = 3, fullWidth = setOf(0))
-        }
-        targetCells(advancedController, layout)
+    val advancedCells = remember {
+        targetCells(advancedController, computeGridCells(total = 7, fullWidth = setOf(0, 5)))
     }
 
     var repoUrl by remember { mutableStateOf("") }
@@ -324,6 +335,34 @@ fun SettingsScreen(
         delay(if (current.error) 4200L else 2800L)
         if (repoToast == current) repoToast = null
     }
+    fun onTabSelected(tab: SettingsTab) {
+        activeTab = tab
+        if (tab == SettingsTab.GENERAL) {
+            advancedTabTaps = 0
+            val taps = generalTabTaps + 1
+            if (taps < 10) {
+                generalTabTaps = taps
+                return
+            }
+            generalTabTaps = 0
+            val next = !advancedUnlocked
+            advancedUnlocked = next
+            SettingsDebugPrefs.setUnlocked(next)
+            showRepoToast(t(if (next) "settings.debug_unlocked" else "settings.debug_hidden"))
+            return
+        }
+        generalTabTaps = 0
+        if (tab == SettingsTab.ADVANCED) {
+            val taps = advancedTabTaps + 1
+            if (taps < 10) {
+                advancedTabTaps = taps
+                return
+            }
+            advancedTabTaps = 0
+            RepoUnlockRequest.pinPromptRequested = true
+        }
+    }
+
     fun addRepositoryUrl(rawUrl: String) {
         if (repoBusy || rawUrl.isBlank()) return
         scope.launch {
@@ -365,9 +404,7 @@ fun SettingsScreen(
     var restoreFocusTarget by remember { mutableStateOf<RestoreFocusTarget?>(null) }
 
     fun cancelPendingFocus() {
-        profileController.cancelFocus()
-        playerController.cancelFocus()
-        networkController.cancelFocus()
+        generalController.cancelFocus()
         sourcesController.cancelFocus()
         advancedController.cancelFocus()
     }
@@ -382,6 +419,21 @@ fun SettingsScreen(
         val controller = controllerFor(tab)
         lastArea = SettingsArea.CONTENT
         controller.focus(controller.currentIndex, scope)
+    }
+
+    fun focusProfileCard(index: Int = profileRow.lastIndex) {
+        cancelPendingFocus()
+        lastArea = SettingsArea.PROFILE
+        val target = index.coerceIn(0, (profileRow.itemCount - 1).coerceAtLeast(0))
+        if (generalListState.firstVisibleItemIndex > 0) {
+            scope.launch {
+                runCatching { generalListState.scrollToItem(0) }
+                withFrameNanos { }
+                if (!profileRow.focus(target)) requestFocusNow(profileRow.requester(target))
+            }
+        } else if (!profileRow.focus(target)) {
+            scope.launch { requestFocusNow(profileRow.requester(target)) }
+        }
     }
 
     fun leaveToNav(area: SettingsArea) {
@@ -420,7 +472,7 @@ fun SettingsScreen(
     }
 
     val handleTabKey: (SettingsTab, Key) -> Boolean = { tab, key ->
-        val tabs = SettingsTab.values().toList()
+        val tabs = visibleTabs
         val idx = tabs.indexOf(tab)
         when (key) {
             Key.DirectionLeft -> {
@@ -430,9 +482,7 @@ fun SettingsScreen(
 
             Key.DirectionRight -> {
                 if (tab == SettingsTab.GENERAL) {
-                    cancelPendingFocus()
-                    lastArea = SettingsArea.PROFILE
-                    profileRow.focus(0)
+                    focusProfileCard(0)
                 } else {
                     focusTabContent(tab)
                 }
@@ -443,9 +493,7 @@ fun SettingsScreen(
                 if (idx > 0) {
                     focusTab(tabs[idx - 1])
                 } else if (activeTab == SettingsTab.GENERAL) {
-                    cancelPendingFocus()
-                    lastArea = SettingsArea.PROFILE
-                    profileRow.focus(profileRow.lastIndex)
+                    focusProfileCard()
                 }
                 true
             }
@@ -490,9 +538,9 @@ fun SettingsScreen(
                 if ((dir > 0 && c.row > cur.row) || (dir < 0 && c.row < cur.row)) i to c else null
             }
             if (candidates.isEmpty()) return null
-            val pool = candidates.filter { it.second.col == cur.col }.ifEmpty { candidates }
-            return if (dir > 0) pool.minByOrNull { it.second.row }?.first
-            else pool.maxByOrNull { it.second.row }?.first
+            val nearestRow = if (dir > 0) candidates.minOf { it.second.row } else candidates.maxOf { it.second.row }
+            val nearest = candidates.filter { it.second.row == nearestRow }
+            return (nearest.firstOrNull { it.second.col == cur.col } ?: nearest.first()).first
         }
 
         when (direction) {
@@ -521,9 +569,7 @@ fun SettingsScreen(
                     lastArea = SettingsArea.CONTENT
                     controller.focus(next, scope)
                 } else if (activeTab == SettingsTab.GENERAL) {
-                    cancelPendingFocus()
-                    lastArea = SettingsArea.PROFILE
-                    profileRow.focus(profileRow.lastIndex)
+                    focusProfileCard()
                 } else {
                     focusTab(activeTab)
                 }
@@ -574,6 +620,7 @@ fun SettingsScreen(
     var showCaptchaPreview by remember { mutableStateOf(false) }
     var showDnsPicker by remember { mutableStateOf(false) }
     var showLanguagePicker by remember { mutableStateOf(false) }
+    var forcedUpdate by remember { mutableStateOf<KawaUpdate?>(null) }
     val languageLabel = when (I18n.selected) {
         AppLanguage.SYSTEM -> "${t("settings.language.system")} (${systemLanguageName()})"
         AppLanguage.GERMAN -> t("settings.language.german")
@@ -583,6 +630,8 @@ fun SettingsScreen(
     val overlayEnabled = PerfOverlayPrefs.enabled.value
     RequestOverlayPrefs.load()
     val requestOverlayEnabled = RequestOverlayPrefs.enabled.value
+    UpdatePrefs.load()
+    val simulateUpdateEnabled = UpdatePrefs.simulateEnabled.value
     SkipIntroPrefs.load()
     val skipIntroEnabled = SkipIntroPrefs.enabled.value
     DnsSettings.load()
@@ -601,16 +650,13 @@ fun SettingsScreen(
         when (restoreFocusTarget) {
             RestoreFocusTarget.CAPTCHA -> {
                 activeTab = SettingsTab.ADVANCED
-                advancedController.focusIndex(2)
+                advancedController.focusIndex(4)
             }
 
             null -> when (lastArea) {
                 SettingsArea.PROFILE -> {
                     if (activeTab != SettingsTab.GENERAL) activeTab = SettingsTab.GENERAL
-                    val targetIndex = memory.profileButtonIndex.coerceIn(0, (profileRow.itemCount - 1).coerceAtLeast(0))
-                    if (!profileRow.focus(targetIndex)) {
-                        requestFocusNow(profileRow.requester(targetIndex))
-                    }
+                    focusProfileCard(memory.profileButtonIndex)
                 }
 
                 SettingsArea.TABS -> if (!focusTab(activeTab)) {
@@ -659,10 +705,9 @@ fun SettingsScreen(
         contentReturn?.onReturnFocus = {
             when (lastArea) {
                 SettingsArea.PROFILE -> {
-                    cancelPendingFocus()
                     if (activeTab != SettingsTab.GENERAL) activeTab = SettingsTab.GENERAL
-                    val idx = profileRow.lastIndex.coerceIn(0, (profileRow.itemCount - 1).coerceAtLeast(0))
-                    profileRow.focus(idx) || runCatching { firstFocus.requestFocus() }.getOrDefault(false)
+                    focusProfileCard(profileRow.lastIndex)
+                    true
                 }
 
                 SettingsArea.TABS -> focusTab(activeTab)
@@ -691,423 +736,438 @@ fun SettingsScreen(
 
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     SettingsMenu(
+                        tabs = visibleTabs,
                         activeTab = activeTab,
                         tabFocuses = tabFocuses,
-                        onSelect = { activeTab = it },
+                        onSelect = { onTabSelected(it) },
                         onTabKey = handleTabKey,
                         onTabFocusChanged = { tab, focused ->
                             if (focused) {
                                 lastArea = SettingsArea.TABS
+                                if (tab != SettingsTab.GENERAL) generalTabTaps = 0
+                                if (tab != SettingsTab.ADVANCED) advancedTabTaps = 0
                                 if (activeTab != tab) activeTab = tab
                             }
                         },
                         modifier = Modifier.width(190.dp).fillMaxHeight(),
                     )
                     Spacer(Modifier.width(20.dp))
-                    Column(Modifier.weight(1f).fillMaxHeight()) {
-                        if (activeTab == SettingsTab.GENERAL) {
-                            SettingsSectionLabel(t("settings.tab.profile"))
-                            Spacer(Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(SettingsCardShape)
-                                    .background(colors.surface)
-                                    .border(1.dp, colors.outline, SettingsCardShape)
-                                    .directionKeyHandler { key -> handleProfileKey(key) }
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                    Box(Modifier.weight(1f).fillMaxHeight()) {
+                        when (activeTab) {
+                            SettingsTab.GENERAL -> LazyVerticalGrid(
+                                columns = GridCells.Fixed(2),
+                                state = generalListState,
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                contentPadding = PaddingValues(bottom = 12.dp),
                             ) {
-                                ProfileAvatar(
-                                    name = profile.name,
-                                    colorIndex = profile.color,
-                                    seed = profile.avatarSeed,
-                                    size = 44.dp
-                                )
-                                Spacer(Modifier.width(14.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        text = profile.name,
-                                        color = colors.text,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = t("settings.active_profile"),
-                                        color = colors.textSecondary,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    SettingsSectionLabel(t("settings.tab.profile"))
+                                }
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(bottom = 4.dp)
+                                            .clip(SettingsCardShape)
+                                            .background(colors.surface)
+                                            .border(1.dp, colors.outline, SettingsCardShape)
+                                            .directionKeyHandler { key -> handleProfileKey(key) }
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        ProfileAvatar(
+                                            name = profile.name,
+                                            colorIndex = profile.color,
+                                            seed = profile.avatarSeed,
+                                            size = 44.dp
+                                        )
+                                        Spacer(Modifier.width(14.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                text = profile.name,
+                                                color = colors.text,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = t("settings.active_profile"),
+                                                color = colors.textSecondary,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            SecondaryButton(
+                                                text = t("common.edit"),
+                                                onClick = { editingProfile = true },
+                                                icon = KawaIcons.Pencil,
+                                                focusRequester = profileRow.requester(0),
+                                                onFocusChanged = { focused ->
+                                                    if (focused) {
+                                                        profileRow.onItemFocused(0)
+                                                        lastArea = SettingsArea.PROFILE
+                                                    }
+                                                },
+                                            )
+                                            if (profiles.size > 1) {
+                                                SecondaryButton(
+                                                    text = t("profile.delete"),
+                                                    onClick = { pendingConfirm = ConfirmAction.DELETE_PROFILE },
+                                                    icon = KawaIcons.Trash,
+                                                    destructive = true,
+                                                    focusRequester = profileRow.requester(1),
+                                                    onFocusChanged = { focused ->
+                                                        if (focused) {
+                                                            profileRow.onItemFocused(1)
+                                                            lastArea = SettingsArea.PROFILE
+                                                        }
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    SettingsSectionLabel(
+                                        t("settings.app_and_player"),
+                                        Modifier.padding(top = 4.dp)
                                     )
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    SecondaryButton(
-                                        text = t("common.edit"),
-                                        onClick = { editingProfile = true },
-                                        icon = KawaIcons.Pencil,
-                                        focusRequester = profileRow.requester(0),
+                                item {
+                                    SettingsActionRow(
+                                        title = t("settings.show_skip_button"),
+                                        subtitle = t("settings.show_skip_button_subtitle"),
+                                        icon = KawaIcons.SkipNext,
+                                        checked = skipIntroEnabled,
+                                        onClick = { SkipIntroPrefs.setEnabled(!skipIntroEnabled) },
+                                        modifier = contentRowModifier(generalController, 0, generalCells),
+                                        focusRequester = generalController.requester(0),
                                         onFocusChanged = { focused ->
-                                            if (focused) {
-                                                profileRow.onItemFocused(0)
-                                                lastArea = SettingsArea.PROFILE
-                                            }
+                                            onRowFocusChanged(generalController, 0, focused)
                                         },
                                     )
-                                    if (profiles.size > 1) {
-                                        SecondaryButton(
-                                            text = t("profile.delete"),
-                                            onClick = { pendingConfirm = ConfirmAction.DELETE_PROFILE },
-                                            icon = KawaIcons.Trash,
-                                            destructive = true,
-                                            focusRequester = profileRow.requester(1),
-                                            onFocusChanged = { focused ->
-                                                if (focused) {
-                                                    profileRow.onItemFocused(1)
-                                                    lastArea = SettingsArea.PROFILE
+                                }
+                                item {
+                                    SettingsActionRow(
+                                        title = t("common.language"),
+                                        subtitle = languageLabel,
+                                        icon = KawaIcons.Language,
+                                        selector = true,
+                                        onClick = { showLanguagePicker = true },
+                                        modifier = contentRowModifier(generalController, 1, generalCells),
+                                        focusRequester = generalController.requester(1),
+                                        onFocusChanged = { focused ->
+                                            onRowFocusChanged(generalController, 1, focused)
+                                        },
+                                    )
+                                }
+                                item {
+                                    SettingsActionRow(
+                                        title = t("settings.dns_server"),
+                                        subtitle = dnsPreset.name,
+                                        icon = KawaIcons.World,
+                                        selector = true,
+                                        onClick = { showDnsPicker = true },
+                                        modifier = contentRowModifier(generalController, 2, generalCells),
+                                        focusRequester = generalController.requester(2),
+                                        onFocusChanged = { focused ->
+                                            onRowFocusChanged(generalController, 2, focused)
+                                        },
+                                    )
+                                }
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    SettingsSectionLabel(
+                                        t("settings.data_section"),
+                                        Modifier.padding(top = 8.dp)
+                                    )
+                                }
+                                item {
+                                    SettingsActionRow(
+                                        title = t("settings.reset_continue"),
+                                        subtitle = t("settings.reset_continue_subtitle"),
+                                        icon = KawaIcons.RewindBackward10,
+                                        onClick = { pendingConfirm = ConfirmAction.RESET_PROGRESS },
+                                        modifier = contentRowModifier(generalController, 3, generalCells),
+                                        focusRequester = generalController.requester(3),
+                                        onFocusChanged = { focused ->
+                                            onRowFocusChanged(generalController, 3, focused)
+                                        },
+                                    )
+                                }
+                                item {
+                                    SettingsActionRow(
+                                        title = t("settings.clear_cache"),
+                                        subtitle = t("settings.clear_cache_subtitle"),
+                                        icon = KawaIcons.Database,
+                                        onClick = { pendingConfirm = ConfirmAction.CLEAR_CACHE },
+                                        modifier = contentRowModifier(generalController, 4, generalCells),
+                                        focusRequester = generalController.requester(4),
+                                        onFocusChanged = { focused ->
+                                            onRowFocusChanged(generalController, 4, focused)
+                                        },
+                                    )
+                                }
+                            }
+
+                            SettingsTab.SOURCES -> LazyVerticalGrid(
+                                columns = GridCells.Fixed(2),
+                                state = sourceListState,
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                contentPadding = PaddingValues(bottom = 12.dp),
+                            ) {
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    SettingsSectionLabel(t("settings.add_repository"))
+                                }
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    TvTextField(
+                                        value = repoUrl,
+                                        onValueChange = { repoUrl = it },
+                                        placeholder = t("settings.https_github_com_user_repo"),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        focusRequester = sourcesController.requester(0),
+                                        imeAction = ImeAction.Done,
+                                        onImeAction = { submitRepoUrl() },
+                                        textStyle = MaterialTheme.typography.bodyLarge,
+                                        maxLength = 400,
+                                        onFocused = { focused ->
+                                            onRowFocusChanged(sourcesController, 0, focused)
+                                        },
+                                        onDirectionKey = { direction ->
+                                            moveContentFocus(sourcesController, 0, sourceCells, direction)
+                                        },
+                                    )
+                                }
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    SettingsSectionLabel(
+                                        t("settings.installed_repositories"),
+                                        Modifier.padding(top = 8.dp)
+                                    )
+                                }
+                                if (repoStatuses.isEmpty()) {
+                                    item(span = { GridItemSpan(maxLineSpan) }) {
+                                        Text(
+                                            text = t("settings.no_repositories"),
+                                            color = colors.textSecondary,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                                        )
+                                    }
+                                } else {
+                                    gridItemsIndexed(
+                                        repoStatuses,
+                                        key = { _, repo -> repo.url },
+                                        span = { _, _ -> GridItemSpan(maxLineSpan) },
+                                    ) { index, repo ->
+                                        val refreshTarget = 1 + index * 2
+                                        val removeTarget = refreshTarget + 1
+                                        RepoCard(
+                                            repo = repo,
+                                            refreshing = refreshingRepoUrl == repo.url,
+                                            onRefresh = {
+                                                if (!repoBusy) {
+                                                    scope.launch {
+                                                        refreshingRepoUrl = repo.url
+                                                        val result = SourceRepositories.refreshRepository(repo.url)
+                                                        result.onSuccess {
+                                                            showRepoToast(
+                                                                t("settings.repo_updated", it.name, it.sources.size)
+                                                            )
+                                                        }.onFailure {
+                                                            showRepoToast(
+                                                                t(
+                                                                    "common.error_with_message",
+                                                                    it.message ?: t("repo.update_failed")
+                                                                ),
+                                                                error = true
+                                                            )
+                                                        }
+                                                        refreshingRepoUrl = null
+                                                    }
                                                 }
+                                            },
+                                            onRemove = {
+                                                if (!repoBusy && SourceRepositories.removeRepository(repo.url)) {
+                                                    showRepoToast(
+                                                        t("settings.repo_removed", repo.name)
+                                                    )
+                                                    scope.launch {
+                                                        withFrameNanos { }
+                                                        sourcesController.focusIndex(0)
+                                                    }
+                                                }
+                                            },
+                                            refreshModifier = contentRowModifier(
+                                                sourcesController,
+                                                refreshTarget,
+                                                sourceCells
+                                            ),
+                                            removeModifier = contentRowModifier(
+                                                sourcesController,
+                                                removeTarget,
+                                                sourceCells
+                                            ),
+                                            refreshFocusRequester = sourcesController.requester(refreshTarget),
+                                            removeFocusRequester = sourcesController.requester(removeTarget),
+                                            onRefreshFocusChanged = { focused ->
+                                                onRowFocusChanged(sourcesController, refreshTarget, focused)
+                                            },
+                                            onRemoveFocusChanged = { focused ->
+                                                onRowFocusChanged(sourcesController, removeTarget, focused)
+                                            },
+                                        )
+                                    }
+                                }
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    SettingsSectionLabel(
+                                        t("settings.tab.sources"),
+                                        Modifier.padding(top = 8.dp)
+                                    )
+                                }
+                                if (allSources.isEmpty()) {
+                                    item(span = { GridItemSpan(maxLineSpan) }) {
+                                        Text(
+                                            text = t("settings.no_sources_loaded"),
+                                            color = colors.textSecondary,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                                        )
+                                    }
+                                } else {
+                                    gridItemsIndexed(
+                                        allSources,
+                                        key = { _, source -> source.id },
+                                        span = { _, _ -> GridItemSpan(maxLineSpan) },
+                                    ) { index, source ->
+                                        val target = 1 + repoCount * 2 + index
+                                        SourceSelectRow(
+                                            source = source,
+                                            enabled = Sources.isEnabled(source.id),
+                                            onToggle = {
+                                                val nextEnabled = !Sources.isEnabled(source.id)
+                                                Sources.setEnabled(source.id, nextEnabled)
+                                            },
+                                            modifier = contentRowModifier(sourcesController, target, sourceCells),
+                                            focusRequester = sourcesController.requester(target),
+                                            onFocusChanged = { focused ->
+                                                onRowFocusChanged(sourcesController, target, focused)
                                             },
                                         )
                                     }
                                 }
                             }
-                            Spacer(Modifier.height(12.dp))
-                        }
-                        Box(Modifier.weight(1f).fillMaxWidth()) {
-                            when (activeTab) {
-                                SettingsTab.GENERAL -> LazyVerticalGrid(
-                                    columns = GridCells.Fixed(2),
-                                    state = profileListState,
-                                    modifier = Modifier.fillMaxSize(),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    contentPadding = PaddingValues(bottom = 12.dp),
-                                ) {
-                                    item(span = { GridItemSpan(maxLineSpan) }) {
-                                        SettingsSectionLabel(
-                                            t("settings.data_section")
-                                        )
-                                    }
-                                    item {
-                                        SettingsActionRow(
-                                            title = t("settings.reset_continue"),
-                                            subtitle = t("settings.reset_continue_subtitle"),
-                                            icon = KawaIcons.RewindBackward10,
-                                            onClick = { pendingConfirm = ConfirmAction.RESET_PROGRESS },
-                                            modifier = contentRowModifier(profileController, 0, profileCells),
-                                            focusRequester = profileController.requester(0),
-                                            onFocusChanged = { focused ->
-                                                onRowFocusChanged(profileController, 0, focused)
-                                            },
-                                        )
-                                    }
-                                    item {
-                                        SettingsActionRow(
-                                            title = t("settings.clear_cache"),
-                                            subtitle = t("settings.clear_cache_subtitle"),
-                                            icon = KawaIcons.Database,
-                                            onClick = { pendingConfirm = ConfirmAction.CLEAR_CACHE },
-                                            modifier = contentRowModifier(profileController, 1, profileCells),
-                                            focusRequester = profileController.requester(1),
-                                            onFocusChanged = { focused ->
-                                                onRowFocusChanged(profileController, 1, focused)
-                                            },
-                                        )
-                                    }
-                                }
 
-                                SettingsTab.PLAYER -> LazyVerticalGrid(
-                                    columns = GridCells.Fixed(2),
-                                    state = playerListState,
-                                    modifier = Modifier.fillMaxSize(),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    contentPadding = PaddingValues(bottom = 12.dp),
-                                ) {
-                                    item(span = { GridItemSpan(maxLineSpan) }) {
-                                        SettingsSectionLabel(
-                                            t("common.playback")
-                                        )
-                                    }
-                                    item {
-                                        SettingsActionRow(
-                                            title = t("settings.show_skip_button"),
-                                            subtitle = t("settings.show_skip_button_subtitle"),
-                                            icon = KawaIcons.SkipNext,
-                                            checked = skipIntroEnabled,
-                                            onClick = { SkipIntroPrefs.setEnabled(!skipIntroEnabled) },
-                                            modifier = contentRowModifier(playerController, 0, playerCells),
-                                            focusRequester = playerController.requester(0),
-                                            onFocusChanged = { focused ->
-                                                onRowFocusChanged(playerController, 0, focused)
-                                            },
-                                        )
-                                    }
-                                    item(span = { GridItemSpan(maxLineSpan) }) {
-                                        SettingsSectionLabel(
-                                            t("common.language"),
-                                            Modifier.padding(top = 8.dp)
-                                        )
-                                    }
-                                    item {
-                                        SettingsActionRow(
-                                            title = t("common.language"),
-                                            subtitle = languageLabel,
-                                            icon = KawaIcons.Language,
-                                            selector = true,
-                                            onClick = { showLanguagePicker = true },
-                                            modifier = contentRowModifier(playerController, 1, playerCells),
-                                            focusRequester = playerController.requester(1),
-                                            onFocusChanged = { focused ->
-                                                onRowFocusChanged(playerController, 1, focused)
-                                            },
-                                        )
-                                    }
+                            SettingsTab.ADVANCED -> LazyVerticalGrid(
+                                columns = GridCells.Fixed(2),
+                                state = advancedListState,
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                contentPadding = PaddingValues(bottom = 12.dp),
+                            ) {
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    SettingsSectionLabel(
+                                        t("settings.overlays")
+                                    )
                                 }
-
-                                SettingsTab.NETWORK -> LazyVerticalGrid(
-                                    columns = GridCells.Fixed(2),
-                                    state = networkListState,
-                                    modifier = Modifier.fillMaxSize(),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    contentPadding = PaddingValues(bottom = 12.dp),
-                                ) {
-                                    item(span = { GridItemSpan(maxLineSpan) }) {
-                                        SettingsSectionLabel(
-                                            t("settings.tab.network")
-                                        )
-                                    }
-                                    item {
-                                        SettingsActionRow(
-                                            title = t("settings.dns_server"),
-                                            subtitle = dnsPreset.name,
-                                            icon = KawaIcons.World,
-                                            selector = true,
-                                            onClick = { showDnsPicker = true },
-                                            modifier = contentRowModifier(networkController, 0, networkCells),
-                                            focusRequester = networkController.requester(0),
-                                            onFocusChanged = { focused ->
-                                                onRowFocusChanged(networkController, 0, focused)
-                                            },
-                                        )
-                                    }
+                                item {
+                                    SettingsActionRow(
+                                        title = t("settings.performance_overlay"),
+                                        subtitle = t("settings.performance_overlay_subtitle"),
+                                        icon = KawaIcons.Settings,
+                                        checked = overlayEnabled,
+                                        onClick = { PerfOverlayPrefs.setEnabled(!overlayEnabled) },
+                                        modifier = contentRowModifier(advancedController, 0, advancedCells),
+                                        focusRequester = advancedController.requester(0),
+                                        onFocusChanged = { focused ->
+                                            onRowFocusChanged(advancedController, 0, focused)
+                                        },
+                                    )
                                 }
-
-                                SettingsTab.SOURCES -> LazyVerticalGrid(
-                                    columns = GridCells.Fixed(2),
-                                    state = sourceListState,
-                                    modifier = Modifier.fillMaxSize(),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    contentPadding = PaddingValues(bottom = 12.dp),
-                                ) {
-                                    item(span = { GridItemSpan(maxLineSpan) }) {
-                                        SettingsSectionLabel(t("settings.add_repository"))
-                                    }
-                                    item(span = { GridItemSpan(maxLineSpan) }) {
-                                        TvTextField(
-                                            value = repoUrl,
-                                            onValueChange = { repoUrl = it },
-                                            placeholder = t("settings.https_github_com_user_repo"),
-                                            modifier = Modifier.fillMaxWidth(),
-                                            focusRequester = sourcesController.requester(0),
-                                            imeAction = ImeAction.Done,
-                                            onImeAction = { submitRepoUrl() },
-                                            textStyle = MaterialTheme.typography.bodyLarge,
-                                            maxLength = 400,
-                                            onFocused = { focused ->
-                                                onRowFocusChanged(sourcesController, 0, focused)
-                                            },
-                                            onDirectionKey = { direction ->
-                                                moveContentFocus(sourcesController, 0, sourceCells, direction)
-                                            },
-                                        )
-                                    }
-                                    item(span = { GridItemSpan(maxLineSpan) }) {
-                                        SettingsSectionLabel(
-                                            t("settings.installed_repositories"),
-                                            Modifier.padding(top = 8.dp)
-                                        )
-                                    }
-                                    if (repoStatuses.isEmpty()) {
-                                        item(span = { GridItemSpan(maxLineSpan) }) {
-                                            Text(
-                                                text = t("settings.no_repositories"),
-                                                color = colors.textSecondary,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-                                            )
-                                        }
-                                    } else {
-                                        gridItemsIndexed(
-                                            repoStatuses,
-                                            key = { _, repo -> repo.url },
-                                            span = { _, _ -> GridItemSpan(maxLineSpan) },
-                                        ) { index, repo ->
-                                            val refreshTarget = 1 + index * 2
-                                            val removeTarget = refreshTarget + 1
-                                            RepoCard(
-                                                repo = repo,
-                                                refreshing = refreshingRepoUrl == repo.url,
-                                                onRefresh = {
-                                                    if (!repoBusy) {
-                                                        scope.launch {
-                                                            refreshingRepoUrl = repo.url
-                                                            val result = SourceRepositories.refreshRepository(repo.url)
-                                                            result.onSuccess {
-                                                                showRepoToast(
-                                                                    t("settings.repo_updated", it.name, it.sources.size)
-                                                                )
-                                                            }.onFailure {
-                                                                showRepoToast(
-                                                                    t(
-                                                                        "common.error_with_message",
-                                                                        it.message ?: t("repo.update_failed")
-                                                                    ),
-                                                                    error = true
-                                                                )
-                                                            }
-                                                            refreshingRepoUrl = null
-                                                        }
-                                                    }
-                                                },
-                                                onRemove = {
-                                                    if (!repoBusy && SourceRepositories.removeRepository(repo.url)) {
-                                                        showRepoToast(
-                                                            t("settings.repo_removed", repo.name)
-                                                        )
-                                                        scope.launch {
-                                                            withFrameNanos { }
-                                                            sourcesController.focusIndex(0)
-                                                        }
-                                                    }
-                                                },
-                                                refreshModifier = contentRowModifier(
-                                                    sourcesController,
-                                                    refreshTarget,
-                                                    sourceCells
-                                                ),
-                                                removeModifier = contentRowModifier(
-                                                    sourcesController,
-                                                    removeTarget,
-                                                    sourceCells
-                                                ),
-                                                refreshFocusRequester = sourcesController.requester(refreshTarget),
-                                                removeFocusRequester = sourcesController.requester(removeTarget),
-                                                onRefreshFocusChanged = { focused ->
-                                                    onRowFocusChanged(sourcesController, refreshTarget, focused)
-                                                },
-                                                onRemoveFocusChanged = { focused ->
-                                                    onRowFocusChanged(sourcesController, removeTarget, focused)
-                                                },
-                                            )
-                                        }
-                                    }
-                                    item(span = { GridItemSpan(maxLineSpan) }) {
-                                        SettingsSectionLabel(
-                                            t("settings.tab.sources"),
-                                            Modifier.padding(top = 8.dp)
-                                        )
-                                    }
-                                    if (allSources.isEmpty()) {
-                                        item(span = { GridItemSpan(maxLineSpan) }) {
-                                            Text(
-                                                text = t("settings.no_sources_loaded"),
-                                                color = colors.textSecondary,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-                                            )
-                                        }
-                                    } else {
-                                        gridItemsIndexed(
-                                            allSources,
-                                            key = { _, source -> source.id },
-                                            span = { _, _ -> GridItemSpan(maxLineSpan) },
-                                        ) { index, source ->
-                                            val target = 1 + repoCount * 2 + index
-                                            SourceSelectRow(
-                                                source = source,
-                                                enabled = Sources.isEnabled(source.id),
-                                                onToggle = {
-                                                    val nextEnabled = !Sources.isEnabled(source.id)
-                                                    Sources.setEnabled(source.id, nextEnabled)
-                                                },
-                                                modifier = contentRowModifier(sourcesController, target, sourceCells),
-                                                focusRequester = sourcesController.requester(target),
-                                                onFocusChanged = { focused ->
-                                                    onRowFocusChanged(sourcesController, target, focused)
-                                                },
-                                            )
-                                        }
-                                    }
+                                item {
+                                    SettingsActionRow(
+                                        title = t("settings.request_overlay"),
+                                        subtitle = t("settings.request_overlay_subtitle"),
+                                        icon = KawaIcons.Server,
+                                        checked = requestOverlayEnabled,
+                                        onClick = { RequestOverlayPrefs.setEnabled(!requestOverlayEnabled) },
+                                        modifier = contentRowModifier(advancedController, 1, advancedCells),
+                                        focusRequester = advancedController.requester(1),
+                                        onFocusChanged = { focused ->
+                                            onRowFocusChanged(advancedController, 1, focused)
+                                        },
+                                    )
                                 }
-
-                                SettingsTab.ADVANCED -> LazyVerticalGrid(
-                                    columns = GridCells.Fixed(2),
-                                    state = advancedListState,
-                                    modifier = Modifier.fillMaxSize(),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    contentPadding = PaddingValues(bottom = 12.dp),
-                                ) {
-                                    item(span = { GridItemSpan(maxLineSpan) }) {
-                                        SettingsSectionLabel(
-                                            t("settings.overlays")
-                                        )
-                                    }
-                                    item {
-                                        SettingsActionRow(
-                                            title = t("settings.performance_overlay"),
-                                            subtitle = t("settings.performance_overlay_subtitle"),
-                                            icon = KawaIcons.Settings,
-                                            checked = overlayEnabled,
-                                            onClick = { PerfOverlayPrefs.setEnabled(!overlayEnabled) },
-                                            modifier = contentRowModifier(advancedController, 0, advancedCells),
-                                            focusRequester = advancedController.requester(0),
-                                            onFocusChanged = { focused ->
-                                                onRowFocusChanged(advancedController, 0, focused)
-                                            },
-                                        )
-                                    }
-                                    item {
-                                        SettingsActionRow(
-                                            title = t("settings.request_overlay"),
-                                            subtitle = t("settings.request_overlay_subtitle"),
-                                            icon = KawaIcons.Server,
-                                            checked = requestOverlayEnabled,
-                                            onClick = { RequestOverlayPrefs.setEnabled(!requestOverlayEnabled) },
-                                            modifier = contentRowModifier(advancedController, 1, advancedCells),
-                                            focusRequester = advancedController.requester(1),
-                                            onFocusChanged = { focused ->
-                                                onRowFocusChanged(advancedController, 1, focused)
-                                            },
-                                        )
-                                    }
-                                    if (debuggable) {
-                                        item(span = { GridItemSpan(maxLineSpan) }) {
-                                            SettingsSectionLabel(
-                                                t("settings.development"),
-                                                Modifier.padding(top = 8.dp)
-                                            )
-                                        }
-                                        item {
-                                            SettingsActionRow(
-                                                title = t("settings.captcha_preview"),
-                                                subtitle = t("settings.captcha_preview_subtitle"),
-                                                icon = KawaIcons.AlertTriangle,
-                                                onClick = {
-                                                    restoreFocusTarget = RestoreFocusTarget.CAPTCHA
-                                                    showCaptchaPreview = true
-                                                },
-                                                modifier = contentRowModifier(advancedController, 2, advancedCells),
-                                                focusRequester = advancedController.requester(2),
-                                                onFocusChanged = { focused ->
-                                                    onRowFocusChanged(advancedController, 2, focused)
-                                                },
-                                            )
-                                        }
-                                    }
+                                item {
+                                    SettingsActionRow(
+                                        title = t("settings.simulate_update"),
+                                        subtitle = t("settings.simulate_update_subtitle"),
+                                        icon = KawaIcons.AlertTriangle,
+                                        checked = simulateUpdateEnabled,
+                                        onClick = {
+                                            val next = !simulateUpdateEnabled
+                                            UpdatePrefs.setSimulateEnabled(next)
+                                            scope.launch { AppUpdater.checkNow(context, simulate = next) }
+                                        },
+                                        modifier = contentRowModifier(advancedController, 2, advancedCells),
+                                        focusRequester = advancedController.requester(2),
+                                        onFocusChanged = { focused ->
+                                            onRowFocusChanged(advancedController, 2, focused)
+                                        },
+                                    )
+                                }
+                                item {
+                                    SettingsActionRow(
+                                        title = t("settings.force_update"),
+                                        subtitle = t("settings.force_update_subtitle"),
+                                        icon = KawaIcons.AlertTriangle,
+                                        onClick = {
+                                            scope.launch {
+                                                AppUpdater.checkNow(context, simulate = true)
+                                                val available = AppUpdater.available.value
+                                                if (available != null) {
+                                                    forcedUpdate = available
+                                                } else {
+                                                    showRepoToast(
+                                                        t("update.check_failed"),
+                                                        error = true
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        modifier = contentRowModifier(advancedController, 3, advancedCells),
+                                        focusRequester = advancedController.requester(3),
+                                        onFocusChanged = { focused ->
+                                            onRowFocusChanged(advancedController, 3, focused)
+                                        },
+                                    )
+                                }
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    SettingsSectionLabel(
+                                        t("settings.development"),
+                                        Modifier.padding(top = 8.dp)
+                                    )
+                                }
+                                item {
+                                    SettingsActionRow(
+                                        title = t("settings.captcha_preview"),
+                                        subtitle = t("settings.captcha_preview_subtitle"),
+                                        icon = KawaIcons.AlertTriangle,
+                                        onClick = {
+                                            restoreFocusTarget = RestoreFocusTarget.CAPTCHA
+                                            showCaptchaPreview = true
+                                        },
+                                        modifier = contentRowModifier(advancedController, 4, advancedCells),
+                                        focusRequester = advancedController.requester(4),
+                                        onFocusChanged = { focused ->
+                                            onRowFocusChanged(advancedController, 4, focused)
+                                        },
+                                    )
                                 }
                             }
                         }
@@ -1154,6 +1214,13 @@ fun SettingsScreen(
                         showLanguagePicker = false
                     },
                     onDismiss = { showLanguagePicker = false },
+                )
+            }
+
+            forcedUpdate?.let { update ->
+                UpdateDialog(
+                    update = update,
+                    onDismiss = { forcedUpdate = null },
                 )
             }
 
@@ -1230,6 +1297,7 @@ fun SettingsScreen(
 
 @Composable
 private fun SettingsMenu(
+    tabs: List<SettingsTab>,
     activeTab: SettingsTab,
     tabFocuses: Map<SettingsTab, FocusRequester>,
     onSelect: (SettingsTab) -> Unit,
@@ -1241,7 +1309,7 @@ private fun SettingsMenu(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        SettingsTab.values().forEach { tab ->
+        tabs.forEach { tab ->
             val selected = tab == activeTab
             TvClickable(
                 onClick = { onSelect(tab) },

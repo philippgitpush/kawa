@@ -13,14 +13,11 @@ object LockedRepo {
     private const val URL_PART_C = "OM7exaNe9AM+NX45t1dWMdx5Peoa"
     private val URL_PARTS = listOf(URL_PART_C, URL_PART_A, URL_PART_B)
 
-    private const val CODE_BLOB = "IBUK//fr3dHJvLKn"
     private const val PREFIX_BLOB = "CxQJESk6PWohTlNAC3Vlenh1k5Sclbe7uaGylNnCxbH65OL3FRJBSFoqIj8wVQ=="
     private const val SALT_BLOB = "4VVDghsF1U/8pg9Umq2gCA=="
 
     private const val URL_MASK = 0x6B
     private const val URL_STEP = 13
-    private const val CODE_MASK = 0xA7
-    private const val CODE_STEP = 11
     private const val PREFIX_MASK = 0x3D
     private const val PREFIX_STEP = 7
     private const val SALT_MASK = 0x91
@@ -29,10 +26,6 @@ object LockedRepo {
     private const val PBKDF2_ITERATIONS = 65536
     private const val KEY_BITS = 256
 
-    private val pattern: IntArray by lazy {
-        decodeBlob(CODE_BLOB, CODE_MASK, CODE_STEP).map { it.toInt() and 0xFF }.toIntArray()
-    }
-
     private val expectedPrefix: String by lazy {
         String(decodeBlob(PREFIX_BLOB, PREFIX_MASK, PREFIX_STEP), Charsets.UTF_8)
     }
@@ -40,11 +33,6 @@ object LockedRepo {
     private val salt: ByteArray by lazy {
         decodeBlob(SALT_BLOB, SALT_MASK, SALT_STEP)
     }
-
-    val patternLength: Int get() = pattern.size
-
-    fun matchesStep(progress: Int, direction: Int): Boolean =
-        progress in pattern.indices && pattern[progress] == direction
 
     fun decryptUrl(pin: String): String? {
         if (pin.isBlank()) return null

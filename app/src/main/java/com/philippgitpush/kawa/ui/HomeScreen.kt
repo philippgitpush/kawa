@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,9 +56,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.philippgitpush.kawa.KawaApp
+import com.philippgitpush.kawa.data.AppUpdater
 import com.philippgitpush.kawa.data.HomeFeed
 import com.philippgitpush.kawa.data.I18n
 import com.philippgitpush.kawa.data.HomeRow
+import com.philippgitpush.kawa.data.KawaUpdate
 import com.philippgitpush.kawa.data.MediaKind
 import com.philippgitpush.kawa.data.MediaSummary
 import com.philippgitpush.kawa.data.Net
@@ -75,6 +78,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val FEED_TTL_MS = 30 * 60 * 1000L
+private const val UpdateRowKey = "update"
 
 private val EmptyFeed = HomeFeed(emptyList(), emptyList())
 private val RowContentPadding = PaddingValues(horizontal = 40.dp, vertical = 4.dp)
@@ -129,6 +133,9 @@ fun HomeScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableStateOf(0) }
     var continueRevision by remember { mutableStateOf(0) }
+    val update by AppUpdater.available.collectAsState()
+    var updateDialog by remember { mutableStateOf<KawaUpdate?>(null) }
+    val updateFocus = remember { FocusRequester() }
     val continueEntries = remember(continueRevision, sourceRevision) { Store.continueWatching().take(12) }
     var actionEntry by remember { mutableStateOf<ProgressEntry?>(null) }
     var actionMedia by remember { mutableStateOf<MediaSummary?>(null) }
@@ -153,6 +160,7 @@ fun HomeScreen(
     val density = LocalDensity.current
     val feedRowHeightPx = remember(density) { with(density) { 330.dp.roundToPx() } }
     val continueRowHeightPx = remember(density) { with(density) { 224.dp.roundToPx() } }
+    val updateRowHeightPx = remember(density) { with(density) { 100.dp.roundToPx() } }
     val startTarget = remember(source.id) { UiCache.homeFocus[source.id] }
     var fallbackToFirst by remember(source.id) { mutableStateOf(false) }
     var started by remember(source.id) { mutableStateOf(false) }
@@ -195,8 +203,9 @@ fun HomeScreen(
         }
     }
 
-    val orderedKeys = remember(feed, continueEntries) {
+    val orderedKeys = remember(feed, continueEntries, update) {
         buildList {
+            if (update != null) add(UpdateRowKey)
             val currentFeed = feed
             if (currentFeed != null) {
                 if (continueEntries.isNotEmpty()) add("continue")
@@ -207,7 +216,7 @@ fun HomeScreen(
     val currentOrderedKeys = rememberUpdatedState(orderedKeys)
 
     val verticalDelta: () -> Float = remember(
-        listState, rowHeights, pendingRow, currentOrderedKeys, feedRowHeightPx, continueRowHeightPx,
+        listState, rowHeights, pendingRow, currentOrderedKeys, feedRowHeightPx, continueRowHeightPx, updateRowHeightPx,
     ) {
         {
             val keys = currentOrderedKeys.value
@@ -223,10 +232,10 @@ fun HomeScreen(
                 }
                 fun heightAt(pos: Int): Int {
                     val key = keys.getOrNull(pos)
-                    return rowHeights[key] ?: if (key == "continue") {
-                        continueRowHeightPx
-                    } else {
-                        feedRowHeightPx
+                    return rowHeights[key] ?: when (key) {
+                        "continue" -> continueRowHeightPx
+                        UpdateRowKey -> updateRowHeightPx
+                        else -> feedRowHeightPx
                     }
                 }
 
@@ -263,24 +272,29 @@ fun HomeScreen(
     }
 
     val focusRowAt: suspend (String, Int, Int) -> Boolean =
-        remember(listState, rowControllers, verticalScroller, verticalDelta, scope) {
+        remember(listState, rowControllers, verticalScroller, verticalDelta, updateFocus, scope) {
             { rowKey, _, itemIndex ->
                 pendingRow.key = rowKey
                 verticalScroller.drive(scope, verticalDelta)
-                var tries = 0
-                while (tries < 60 && !rowControllers.containsKey(rowKey)) {
-                    withFrameNanos { }
-                    tries++
-                }
-                val controller = rowControllers[rowKey]
-                if (controller == null) {
-                    false
+                if (rowKey == UpdateRowKey) {
+                    rowControllers.values.forEach { it.cancelNavigation() }
+                    requestFocusNow(updateFocus, attempts = 60)
                 } else {
-                    rowControllers.forEach { (key, rowController) ->
-                        if (key != rowKey) rowController.cancelNavigation()
+                    var tries = 0
+                    while (tries < 60 && !rowControllers.containsKey(rowKey)) {
+                        withFrameNanos { }
+                        tries++
                     }
-                    controller.focus(itemIndex, scope)
-                    true
+                    val controller = rowControllers[rowKey]
+                    if (controller == null) {
+                        false
+                    } else {
+                        rowControllers.forEach { (key, rowController) ->
+                            if (key != rowKey) rowController.cancelNavigation()
+                        }
+                        controller.focus(itemIndex, scope)
+                        true
+                    }
                 }
             }
         }
@@ -292,7 +306,9 @@ fun HomeScreen(
                 if (keys.isEmpty()) {
                     false
                 } else {
-                    val key = if (rowKey in keys) rowKey else keys.first()
+                    val key = if (rowKey in keys) rowKey else {
+                        keys.firstOrNull { it != UpdateRowKey } ?: keys.first()
+                    }
                     val rawIndex = if (key == rowKey) itemIndex else 0
                     val index = if (key == "continue") resolveContinueIndex(rawIndex) else rawIndex
                     val pos = keys.indexOf(key)
@@ -343,7 +359,8 @@ fun HomeScreen(
                     } else {
                         val remembered = UiCache.homeFocus[source.id]
                         val rowKey =
-                            if (remembered != null && remembered.rowKey in keys) remembered.rowKey else keys.first()
+                            if (remembered != null && remembered.rowKey in keys) remembered.rowKey
+                            else keys.firstOrNull { it != UpdateRowKey } ?: keys.first()
                         val rawIndex =
                             if (remembered != null && remembered.rowKey == rowKey) remembered.itemIndex else 0
                         val index = if (rowKey == "continue") resolveContinueIndex(rawIndex) else rawIndex
@@ -480,7 +497,9 @@ fun HomeScreen(
         val keys = orderedKeys
         if (keys.isEmpty()) return@LaunchedEffect
         val target = if (fallbackToFirst) null else startTarget
-        val rowKey = target?.rowKey?.takeIf { it in keys } ?: keys.first()
+        val rowKey = target?.rowKey?.takeIf { it in keys && it != UpdateRowKey }
+            ?: keys.firstOrNull { it != UpdateRowKey }
+            ?: keys.first()
         val pos = keys.indexOf(rowKey)
         val rawIndex = if (target != null && target.rowKey == rowKey) target.itemIndex else 0
         val index = if (rowKey == "continue") resolveContinueIndex(rawIndex) else rawIndex
@@ -575,6 +594,22 @@ fun HomeScreen(
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(top = 18.dp, bottom = 36.dp),
                             ) {
+                                update?.let { currentUpdate ->
+                                    item(key = UpdateRowKey, contentType = "update") {
+                                        UpdateBanner(
+                                            version = currentUpdate.version,
+                                            onUpdateClick = { updateDialog = currentUpdate },
+                                            onNavigateDown = { navigateVertical(UpdateRowKey, 1) },
+                                            focusRequester = updateFocus,
+                                            onFocusChanged = { focused ->
+                                                if (focused) {
+                                                    pendingRow.key = UpdateRowKey
+                                                    UiCache.homeFocus[source.id] = HomeFocus(UpdateRowKey, 0)
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
                                 if (continueEntries.isNotEmpty()) {
                                     item(key = "continue") {
                                         val continueNavigate = remember(navigateVertical) {
@@ -718,6 +753,20 @@ fun HomeScreen(
             onDismiss = {
                 actionMedia = null
                 actionMediaEntry = null
+                scope.launch {
+                    withFrameNanos { }
+                    returnFocus()
+                }
+            },
+        )
+    }
+
+    val dialogUpdate = updateDialog
+    if (dialogUpdate != null) {
+        UpdateDialog(
+            update = dialogUpdate,
+            onDismiss = {
+                updateDialog = null
                 scope.launch {
                     withFrameNanos { }
                     returnFocus()

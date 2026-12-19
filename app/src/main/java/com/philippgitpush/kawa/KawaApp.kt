@@ -8,6 +8,7 @@ import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
+import com.philippgitpush.kawa.data.AppUpdater
 import com.philippgitpush.kawa.data.DnsSettings
 import com.philippgitpush.kawa.data.I18n
 import com.philippgitpush.kawa.data.Net
@@ -15,6 +16,7 @@ import com.philippgitpush.kawa.data.PerfOverlayPrefs
 import com.philippgitpush.kawa.data.RequestOverlayPrefs
 import com.philippgitpush.kawa.data.SourceRepositories
 import com.philippgitpush.kawa.data.Store
+import com.philippgitpush.kawa.data.UpdatePrefs
 import com.philippgitpush.kawa.data.Work
 import com.philippgitpush.kawa.ui.UiSounds
 import kotlinx.coroutines.CoroutineScope
@@ -40,6 +42,7 @@ class KawaApp : Application(), SingletonImageLoader.Factory {
             runCatching { DnsSettings.load() }
             runCatching { PerfOverlayPrefs.load() }
             runCatching { RequestOverlayPrefs.load() }
+            runCatching { UpdatePrefs.load() }
             // Warm the image loader and cover client on a low-priority worker so disk-cache
             // journal setup and TLS/client construction don't hitch the first cover row.
             runCatching { SingletonImageLoader.get(this@KawaApp) }
@@ -47,6 +50,7 @@ class KawaApp : Application(), SingletonImageLoader.Factory {
             // Lazy-check source repositories in the background: newer manifests are cached for
             // the next launch without mutating live sources; failures keep the cached rules.
             launch { runCatching { SourceRepositories.checkForUpdates() } }
+            launch { runCatching { AppUpdater.checkOnLaunch(this@KawaApp) } }
         }
     }
 

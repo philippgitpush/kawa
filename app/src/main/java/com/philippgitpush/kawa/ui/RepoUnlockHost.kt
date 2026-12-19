@@ -16,7 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -24,66 +24,34 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.philippgitpush.kawa.data.LockedRepo
-import com.philippgitpush.kawa.data.SourceRepositories
 import com.philippgitpush.kawa.data.t
 
 object RepoUnlockRequest {
     var pendingUrl: String? by mutableStateOf(null)
+    var pinPromptRequested: Boolean by mutableStateOf(false)
 }
 
 @Composable
 fun RepoUnlockHost(content: @Composable () -> Unit) {
-    var progress by remember { mutableIntStateOf(0) }
     var showDialog by remember { mutableStateOf(false) }
     var pinInput by remember { mutableStateOf("") }
     var pinError by remember { mutableStateOf(false) }
-    val hasNoRepo = SourceRepositories.repoState.value.isEmpty()
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .onPreviewKeyEvent { event ->
-                if (hasNoRepo &&
-                    !showDialog &&
-                    event.type == KeyEventType.KeyDown &&
-                    event.nativeKeyEvent.repeatCount == 0
-                ) {
-                    val direction = when (event.key) {
-                        Key.DirectionUp -> 0
-                        Key.DirectionDown -> 1
-                        Key.DirectionLeft -> 2
-                        Key.DirectionRight -> 3
-                        else -> -1
-                    }
-                    if (direction >= 0) {
-                        val next = when {
-                            LockedRepo.matchesStep(progress, direction) -> progress + 1
-                            LockedRepo.matchesStep(0, direction) -> 1
-                            else -> 0
-                        }
-                        if (next >= LockedRepo.patternLength) {
-                            progress = 0
-                            pinInput = ""
-                            pinError = false
-                            showDialog = true
-                        } else {
-                            progress = next
-                        }
-                    }
-                }
-                false
-            },
-    ) {
+    LaunchedEffect(RepoUnlockRequest.pinPromptRequested) {
+        if (RepoUnlockRequest.pinPromptRequested) {
+            RepoUnlockRequest.pinPromptRequested = false
+            showDialog = true
+            pinInput = ""
+            pinError = false
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
         content()
     }
 
