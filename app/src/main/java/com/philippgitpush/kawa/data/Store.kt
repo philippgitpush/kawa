@@ -46,7 +46,7 @@ object Store {
     private const val DB_NAME = "kawa.db"
     private const val DB_VERSION = 6
     private const val EPISODE_ART_TTL_MS = 7L * 24 * 60 * 60 * 1000
-    private const val WATCHED_REMAINING_MS = 60_000L
+    const val WATCHED_REMAINING_MS = 60_000L
     private const val EPISODE_ART_LIMIT = 200
     private const val FRAMES_CLEANUP_INTERVAL_MS = 24L * 60 * 60 * 1000
     private const val META_CACHE_LIMIT = 400
@@ -539,6 +539,12 @@ object Store {
     fun saveProgress(entry: ProgressEntry) {
         val profileId = currentProfileIdLocked()
         val entry = if (entry.watched) entry.copy(watched = false) else entry
+        if (entry.positionMs < 4_000L) {
+            val existing = entries[entry.key]
+            if (existing != null && !existing.watched &&
+                existing.positionMs == 0L && existing.durationMs == 0L
+            ) return
+        }
         if (entry.durationMs > 0L && entry.positionMs > 0L &&
             entry.durationMs - entry.positionMs <= WATCHED_REMAINING_MS
         ) {
@@ -560,6 +566,24 @@ object Store {
             runCatching {
                 helper.writableDatabase.insertWithOnConflict(
                     TABLE_PROGRESS, null, progressValues(profileId, entry), SQLiteDatabase.CONFLICT_REPLACE,
+                )
+            }
+        }
+    }
+
+    @Synchronized
+    fun saveUpNext(entry: ProgressEntry) {
+        val profileId = currentProfileIdLocked()
+        val queued = entry.copy(positionMs = 0L, durationMs = 0L, watched = false)
+        val existing = entries[queued.key]
+        if (existing != null && (existing.watched || existing.positionMs > 0L || existing.durationMs > 0L)) {
+            return
+        }
+        entries[queued.key] = queued
+        io.execute {
+            runCatching {
+                helper.writableDatabase.insertWithOnConflict(
+                    TABLE_PROGRESS, null, progressValues(profileId, queued), SQLiteDatabase.CONFLICT_REPLACE,
                 )
             }
         }
@@ -619,15 +643,20 @@ object Store {
     @Synchronized
     fun getProgress(key: String): ProgressEntry? = entries[key]
 
+    private fun isContinueEntry(entry: ProgressEntry): Boolean {
+        if (entry.watched) return false
+        if (entry.positionMs == 0L && entry.durationMs == 0L) return true
+        if (entry.positionMs <= 4_000L) return false
+        return entry.durationMs <= 0 || entry.durationMs - entry.positionMs > WATCHED_REMAINING_MS
+    }
+
     @Synchronized
     fun continueWatching(): List<ProgressEntry> {
         val active = ArrayList<ProgressEntry>(entries.size)
         val disabled = disabledSourceIds()
         for (entry in entries.values) {
             if (entry.sourceId in disabled) continue
-            if (!entry.watched && entry.positionMs > 4_000 &&
-                (entry.durationMs <= 0 || entry.durationMs - entry.positionMs > WATCHED_REMAINING_MS)
-            ) {
+            if (isContinueEntry(entry)) {
                 active.add(entry)
             }
         }
@@ -652,8 +681,7 @@ object Store {
         var best: ProgressEntry? = null
         for (entry in entries.values) {
             if (entry.sourceId != sourceId || entry.mediaId != mediaId) continue
-            if (entry.watched || entry.positionMs <= 4_000) continue
-            if (entry.durationMs > 0 && entry.durationMs - entry.positionMs <= WATCHED_REMAINING_MS) continue
+            if (!isContinueEntry(entry)) continue
             val current = best
             if (current == null || entry.updatedAt > current.updatedAt) best = entry
         }

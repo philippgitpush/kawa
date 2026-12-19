@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.itemsIndexed as lazyItemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -47,10 +49,13 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -61,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -990,7 +996,9 @@ fun SearchScreen(
                         LazyVerticalGrid(
                             columns = GenreColumns,
                             state = genreController.state,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(rememberGenreEdgeFade(genreController.state)),
                             horizontalArrangement = GenreGridHArrangement,
                             verticalArrangement = GenreGridVArrangement,
                             contentPadding = GenreGridPadding,
@@ -1499,6 +1507,52 @@ private fun YearPickerDialog(
     }
 }
 
+
+@Composable
+private fun rememberGenreEdgeFade(
+    state: LazyGridState,
+    top: Dp = 24.dp,
+    bottom: Dp = 36.dp,
+): Modifier {
+    val background = KawaTheme.colors.background
+    val fadeTop = remember(state) {
+        derivedStateOf { state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 0 }
+    }
+    val fadeBottom = remember(state) {
+        derivedStateOf { state.canScrollForward }
+    }
+    return remember(state, background, top, bottom) {
+        Modifier.drawWithContent {
+            drawContent()
+            val h = size.height
+            if (h <= 1f) return@drawWithContent
+            val topPx = if (fadeTop.value) top.toPx().coerceAtMost(h) else 0f
+            val bottomPx = if (fadeBottom.value) bottom.toPx().coerceAtMost(h) else 0f
+            if (topPx > 0f) {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(background, background.copy(alpha = 0f)),
+                        startY = 0f,
+                        endY = topPx,
+                    ),
+                    topLeft = Offset.Zero,
+                    size = Size(size.width, topPx),
+                )
+            }
+            if (bottomPx > 0f) {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(background.copy(alpha = 0f), background),
+                        startY = h - bottomPx,
+                        endY = h,
+                    ),
+                    topLeft = Offset(0f, h - bottomPx),
+                    size = Size(size.width, bottomPx),
+                )
+            }
+        }
+    }
+}
 
 @Composable
 private fun CategoryTile(

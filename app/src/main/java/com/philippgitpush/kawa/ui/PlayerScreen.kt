@@ -122,6 +122,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.coroutines.resume
@@ -379,6 +380,7 @@ fun PlayerScreen(
             )?.thumbnailPath
         )
     }
+    val queuedThumbRequests = remember { HashSet<String>() }
 
     val rootFocus = remember { FocusRequester() }
     val playPauseFocus = remember { FocusRequester() }
@@ -476,6 +478,90 @@ fun PlayerScreen(
     fun currentProgressKey(): String =
         progressKey(source.id, route.media.id, currentSeasonNumber, currentEpisode?.number)
 
+    suspend fun loadEpisodesFor(seasonId: String): List<EpisodeItem> {
+        val key = route.media.sourceId + "|" + seasonId
+        UiCache.episodes[key]?.let { return it }
+        val persisted = withContext(Dispatchers.IO) {
+            ContentCache.loadEpisodes(route.media.sourceId, seasonId)
+        }
+        if (persisted != null && persisted.isNotEmpty()) {
+            UiCache.episodes[key] = persisted
+            return persisted
+        }
+        val fetched = runCatchingSafe { source.episodes(seasonId) }.getOrNull().orEmpty()
+        if (fetched.isNotEmpty()) {
+            UiCache.episodes[key] = fetched
+            withContext(Dispatchers.IO) {
+                ContentCache.saveEpisodes(route.media.sourceId, seasonId, fetched)
+            }
+        }
+        return fetched
+    }
+
+    fun queueUpNext(target: EpisodeTarget?) {
+        if (route.media.kind == MediaKind.MOVIE || currentEpisode == null) return
+        val next = target ?: return
+        val key = progressKey(source.id, route.media.id, next.seasonNumber, next.episode.number)
+        val existing = Store.getProgress(key)
+        if (existing != null && (existing.watched || existing.positionMs > 0L || existing.durationMs > 0L)) return
+        val file = Store.frameFile(Store.activeProfileId, key)
+        if (!file.exists() || file.length() <= 0L) {
+            val previous = framePath ?: Store.getProgress(currentProgressKey())?.thumbnailPath
+            val sourceFile = previous?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+            if (sourceFile != null) runCatching {
+                file.parentFile?.mkdirs()
+                sourceFile.copyTo(file, overwrite = true)
+            }
+        }
+        val entry = ProgressEntry(
+            key = key,
+            sourceId = source.id,
+            mediaId = route.media.id,
+            kind = route.media.kind,
+            title = route.media.title,
+            episodeTitle = next.episode.title,
+            poster = route.media.poster,
+            banner = route.media.banner,
+            thumbnailPath = file.takeIf { it.exists() && it.length() > 0L }?.absolutePath,
+            season = next.seasonNumber,
+            episode = next.episode.number,
+            episodeId = next.episode.id,
+            positionMs = 0L,
+            durationMs = 0L,
+            updatedAt = System.currentTimeMillis(),
+        )
+        Store.saveUpNext(entry)
+        if (!queuedThumbRequests.add(key)) return
+        val seasonNumber = next.seasonNumber ?: 1
+        val artKey = route.media.sourceId + "|" + route.media.id + "|" + next.seasonId + "|" + seasonNumber
+        scope.launch {
+            val cached = UiCache.episodeThumbs[artKey]
+                ?: withContext(Dispatchers.IO) { Store.loadEpisodeArt(artKey) }
+            val thumbs = if (cached != null) {
+                UiCache.episodeThumbs[artKey] = cached
+                cached
+            } else {
+                val episodes = runCatchingSafe { loadEpisodesFor(next.seasonId) }.getOrNull().orEmpty()
+                val fetched = runCatchingSafe {
+                    EpisodeArt.forSeason(
+                        sourceId = route.media.sourceId,
+                        title = route.media.title,
+                        seasonNumber = seasonNumber,
+                        episodes = episodes.ifEmpty { listOf(next.episode) },
+                    )
+                }.getOrNull().orEmpty()
+                if (fetched.isNotEmpty()) {
+                    Store.saveEpisodeArt(artKey, fetched)
+                    UiCache.episodeThumbs[artKey] = fetched
+                }
+                fetched
+            }
+            val url = thumbs[next.episode.number] ?: return@launch
+            val saved = downloadThumbnail(url, file) ?: return@launch
+            Store.saveUpNext(entry.copy(thumbnailPath = saved))
+        }
+    }
+
     fun saveProgressNow(frameOverride: String? = null) {
         if (phase !is Phase.Ready) return
         val pos = runCatching { exo.currentPosition }.getOrDefault(0L)
@@ -501,6 +587,8 @@ fun PlayerScreen(
             durationMs = dur,
             updatedAt = System.currentTimeMillis(),
         )
+        val finished = dur > 0L && pos > 0L && dur - pos <= Store.WATCHED_REMAINING_MS
+        if (finished) queueUpNext(nextEpisodeTarget ?: upNextTarget)
         Store.saveProgress(entry)
     }
 
@@ -565,26 +653,6 @@ fun PlayerScreen(
             ContentCache.saveDetails(route.media.sourceId, route.media.id, fetched)
         }
         return fetched.seasons
-    }
-
-    suspend fun loadEpisodesFor(seasonId: String): List<EpisodeItem> {
-        val key = route.media.sourceId + "|" + seasonId
-        UiCache.episodes[key]?.let { return it }
-        val persisted = withContext(Dispatchers.IO) {
-            ContentCache.loadEpisodes(route.media.sourceId, seasonId)
-        }
-        if (persisted != null && persisted.isNotEmpty()) {
-            UiCache.episodes[key] = persisted
-            return persisted
-        }
-        val fetched = runCatchingSafe { source.episodes(seasonId) }.getOrNull().orEmpty()
-        if (fetched.isNotEmpty()) {
-            UiCache.episodes[key] = fetched
-            withContext(Dispatchers.IO) {
-                ContentCache.saveEpisodes(route.media.sourceId, seasonId, fetched)
-            }
-        }
-        return fetched
     }
 
     /** Resolves the previous (-1) or next (+1) episode, crossing seasons at the boundaries. */
@@ -868,20 +936,25 @@ fun PlayerScreen(
             ended = true
             return
         }
+        val prepared = upNextTarget
+        queueUpNext(prepared ?: nextEpisodeTarget)
         if (upNextCancelled) {
             ended = true
             return
         }
-        val prepared = upNextTarget
         if (prepared != null) {
             startEpisode(prepared)
             return
         }
-        // The overlay never got a chance to appear (e.g. seeked straight to the end).
         nextLoading = true
         val next = runCatchingSafe { resolveEpisodeTarget(1) }.getOrNull()
         nextLoading = false
-        if (next != null) startEpisode(next) else ended = true
+        if (next != null) {
+            queueUpNext(next)
+            startEpisode(next)
+        } else {
+            ended = true
+        }
     }
 
     fun dismissUpNext() {
@@ -940,6 +1013,7 @@ fun PlayerScreen(
                 if (state == Player.STATE_ENDED) {
                     ended = true
                     controlsVisible = false
+                    runCatching { saveProgressNow() }
                     scope.launch { handleEnded() }
                 }
             }
@@ -1821,6 +1895,31 @@ private fun NoStreamScreen(
         }
     }
 }
+
+private suspend fun downloadThumbnail(url: String, outFile: File): String? = withContext(Dispatchers.IO) {
+    runCatching {
+        val request = Request.Builder().url(url).header("User-Agent", Net.UA).build()
+        Net.client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return@use null
+            val bytes = response.body?.bytes() ?: return@use null
+            if (bytes.isEmpty()) return@use null
+            outFile.parentFile?.mkdirs()
+            val tmp = File(outFile.parentFile, outFile.name + ".tmp")
+            try {
+                FileOutputStream(tmp).use { it.write(bytes) }
+                if (outFile.exists()) outFile.delete()
+                if (!tmp.renameTo(outFile)) {
+                    tmp.copyTo(outFile, overwrite = true)
+                    tmp.delete()
+                }
+                outFile.absolutePath
+            } catch (_: Throwable) {
+                runCatching { tmp.delete() }
+                null
+            }
+        }
+    }.getOrNull()
+}?.takeIf { path -> File(path).let { it.exists() && it.length() > 0L } }
 
 private suspend fun captureVideoFrame(view: PlayerView?, outFile: File): String? {
     val surface = (view?.videoSurfaceView as? SurfaceView) ?: return null
