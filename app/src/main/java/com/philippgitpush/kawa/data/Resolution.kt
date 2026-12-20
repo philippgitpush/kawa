@@ -283,42 +283,105 @@ fun queryParam(url: String, name: String): String? = runCatching {
     null
 }.getOrNull()
 
-/** Resolves hoster pages (VOE, Vidmoly, Filemoon/Byse, Doodstream, generic) into a playable stream. */
+/** Resolves hoster and embed pages into a playable stream. */
 object Hosts {
-    suspend fun resolve(url: String, referer: String?, provider: String): ResolvedStream {
-        if (!isHttpUrl(url)) throw SourceException(
+    private const val MAX_IFRAME_DEPTH = 3
+    private const val MAX_OBJECT_LITERAL_CHARS = 200_000
+
+    private fun hostHeaders(referer: String?, extra: Map<String, String> = emptyMap()): Map<String, String> {
+        val headers = LinkedHashMap<String, String>()
+        if (!referer.isNullOrBlank()) headers["Referer"] = referer
+        headers["User-Agent"] = Net.UA
+        headers["Accept"] = "*/*"
+        // Some media CDNs answer 403 when Accept-Language is missing.
+        headers["Accept-Language"] = "de-DE,de;q=0.9,en;q=0.6"
+        headers.putAll(extra)
+        return headers
+    }
+
+    private fun isDirectMediaUrl(url: String): Boolean {
+        val path = runCatching { URI(url).path }.getOrNull()?.lowercase().orEmpty()
+        return path.contains(".m3u8") || path.contains(".mp4")
+    }
+
+    suspend fun resolve(
+        url: String,
+        referer: String?,
+        provider: String,
+        hostHandlers: List<HostHandlerConfig> = emptyList(),
+    ): ResolvedStream = resolveInternal(url, referer, provider, hostHandlers, 0, HashSet())
+
+    private suspend fun resolveInternal(
+        url: String,
+        referer: String?,
+        provider: String,
+        hostHandlers: List<HostHandlerConfig>,
+        depth: Int,
+        visited: MutableSet<String>,
+    ): ResolvedStream {
+        if (!isRemoteHttpUrl(url)) throw SourceException(
+            "$provider: ${
+                t("stream.invalid_address")
+            }"
+        )
+        if (!visited.add(url.trim().substringBefore('#'))) throw SourceException(
             "$provider: ${
                 t("stream.invalid_address")
             }"
         )
         val host = runCatching { URI(url).host?.lowercase() }.getOrNull().orEmpty()
-        if (host.isBlank() || isLocalHost(host)) throw SourceException(
-            "$provider: ${
-                t("stream.invalid_address")
-            }"
-        )
         WebBridge.resolve(url)?.let { bridged ->
             if (isHttpUrl(bridged.url)) {
                 runCatching { android.util.Log.i("KawaPlay", "hosts using webview stream for $url") }
                 return validateStream(bridged, provider)
             }
         }
+        if (isDirectMediaUrl(url)) {
+            return validateStream(
+                ResolvedStream(
+                    url = url,
+                    headers = hostHeaders(referer),
+                    isHls = url.substringBefore('?').contains(".m3u8", ignoreCase = true),
+                ),
+                provider,
+            )
+        }
         runCatching { android.util.Log.i("KawaPlay", "hosts resolve host=$host url=$url provider=$provider") }
-        val resolved = try {
-            when {
-                host.contains("voe.") || host.contains("jilliandescribe") || host.contains("allisonargueworker") ->
-                    resolveVoe(url, referer, provider)
+        val hinted = hostHandlers.firstOrNull { host.contains(it.contains.lowercase(), ignoreCase = true) }
+            ?.handler?.lowercase()
+        val action = when (hinted) {
+            "voe", "vidmoly", "dood", "filemoon", "packed", "streamtape", "gupload",
+            "firestream", "flyfile", "vidara", "generic" -> hinted
 
-                host.contains("vidmoly") -> resolveVidmoly(url, referer, provider)
+            else -> when {
+                host.contains("voe.") || host.contains("jilliandescribe") || host.contains("allisonargueworker") -> "voe"
+                host.contains("vidmoly") -> "vidmoly"
                 host.contains("dood") || host.contains("playmogo") || host.contains("dsvplay") ||
                         host.contains("myvidplay") || host.contains("do7go") || host.contains("d000d") ||
-                        host.contains("vide0.net") || host.contains("doodstream") ->
-                    resolveDood(url, referer, provider)
+                        host.contains("vide0.net") || host.contains("doodstream") -> "dood"
 
-                host.contains("filemoon") || host.contains("byse") || host.contains("bxpway") ->
-                    resolveFilemoon(url, referer, provider)
-
-                else -> resolveGeneric(url, referer, provider)
+                host.contains("filemoon") || host.contains("byse") || host.contains("bxpway") -> "filemoon"
+                host.contains("streamtape") -> "streamtape"
+                host.contains("gupload") -> "gupload"
+                host.contains("firestream") || host.contains("firefreestream") -> "firestream"
+                host.contains("flyf.") || host.contains("flyfile") -> "flyfile"
+                host.contains("vidara.") -> "vidara"
+                else -> "generic"
+            }
+        }
+        val resolved = try {
+            when (action) {
+                "voe" -> resolveVoe(url, referer, provider)
+                "vidmoly" -> resolveVidmoly(url, referer, provider)
+                "dood" -> resolveDood(url, referer, provider)
+                "filemoon" -> resolveFilemoon(url, referer, provider)
+                "packed" -> resolvePacked(url, referer, provider)
+                "streamtape" -> resolveStreamtape(url, referer, provider)
+                "gupload" -> resolveGupload(url, referer, provider)
+                "firestream" -> resolveFirestream(url, referer, provider)
+                "flyfile" -> resolveFlyFile(url, referer, provider)
+                "vidara" -> resolveVidara(url, referer, provider)
+                else -> resolveGeneric(url, referer, provider, depth, visited)
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -338,15 +401,15 @@ object Hosts {
 
     private fun validateStream(stream: ResolvedStream, provider: String): ResolvedStream {
         val url = stream.url.trim()
-        if (!isHttpUrl(url)) throw SourceException("$provider: ${t("stream.invalid_url")}")
+        if (!isRemoteHttpUrl(url)) throw SourceException("$provider: ${t("stream.invalid_url")}")
         return stream.copy(
             url = url,
-            subtitles = stream.subtitles.filter { isHttpUrl(it.url) },
-            thumbnail = stream.thumbnail?.takeIf { isHttpUrl(it) },
+            subtitles = stream.subtitles.filter { isRemoteHttpUrl(it.url) },
+            thumbnail = stream.thumbnail?.takeIf { isRemoteHttpUrl(it) },
         )
     }
 
-    // ------------------------------------------------------------------ VOE
+    // ------------------------------------------------------------------ embed data
 
     private suspend fun resolveVoe(url: String, referer: String?, provider: String): ResolvedStream {
         var current = url
@@ -358,6 +421,7 @@ object Hosts {
                 ?: break
             val next = absoluteUrl(page.finalUrl, js) ?: break
             if (next == current) break
+            if (!isRemoteHttpUrl(next)) throw SourceException("$provider: ${t("stream.invalid_address")}")
             current = next
             page = Net.fetchRaw(current, referer = referer, httpClient = Net.hostClient)
         }
@@ -367,10 +431,10 @@ object Hosts {
             .findAll(page.html)
             .mapNotNull { VoeDecoder.decode(it.groupValues[1].trim()) }
             .firstOrNull { it.has("source") || it.has("captions") }
-            ?: throw SourceException(t("resolution.voe_stream_data_not_found"))
+            ?: throw SourceException(t("resolution.playback_data_missing"))
 
         val source = json.optString("source")
-            .ifBlank { throw SourceException(t("resolution.voe_no_stream_url")) }
+            .ifBlank { throw SourceException(t("resolution.no_stream_url")) }
         val base = VO_BASE_REGEX.find(page.html)?.groupValues?.get(1).orEmpty()
         val subtitles = ArrayList<SubtitleTrack>()
         val captions = json.optJSONArray("captions")
@@ -395,13 +459,13 @@ object Hosts {
         )
     }
 
-    // -------------------------------------------------------------- Vidmoly
+    // -------------------------------------------------------------- iframe page
 
     private suspend fun resolveVidmoly(url: String, referer: String?, provider: String): ResolvedStream {
         val page = Net.fetchRaw(url, referer = referer ?: "https://vidmoly.to/", httpClient = Net.hostClient)
         if (isCloudflareChallenge(page.html)) throw CaptchaRequiredException(url, referer, provider)
         val match = VIDMOLY_SOURCES_REGEX.find(page.html)
-            ?: throw SourceException(t("resolution.vidmoly_no_stream_url"))
+            ?: throw SourceException(t("resolution.no_stream_url"))
         val subtitles = ArrayList<SubtitleTrack>()
         val tracksBlock = TRACKS_BLOCK_REGEX.find(page.html)?.groupValues?.get(1).orEmpty()
         for (track in TRACK_OBJECT_REGEX.findAll(tracksBlock)) {
@@ -419,7 +483,7 @@ object Hosts {
         )
     }
 
-    // ----------------------------------------------------------- Doodstream
+    // ----------------------------------------------------------- embed redirect
 
     private suspend fun resolveDood(url: String, referer: String?, provider: String): ResolvedStream {
         val embedUrl = url.replace("/d/", "/e/")
@@ -461,7 +525,7 @@ object Hosts {
             referer = finalUrl,
             headers = mapOf("Accept" to "*/*", "Range" to "bytes=0-"),
         ).trim()
-        if (prefix.isBlank() || !prefix.startsWith("http")) throw SourceException(
+        if (!isRemoteHttpUrl(prefix)) throw SourceException(
             "$provider: ${
                 t("stream.url_invalid")
             }"
@@ -478,7 +542,7 @@ object Hosts {
         )
     }
 
-    // ------------------------------------------------- Filemoon / Byse (new)
+    // ------------------------------------------------- embed player API
 
     private suspend fun resolveFilemoon(url: String, referer: String?, provider: String): ResolvedStream {
         val idMatch = DOOD_ID_REGEX.find(url)
@@ -738,10 +802,303 @@ object Hosts {
 
     // ------------------------------------------------------------- Generic
 
-    private suspend fun resolveGeneric(url: String, referer: String?, provider: String): ResolvedStream {
+    private fun unescapeJsUrl(text: String): String = text
+        .replace("\\/", "/")
+        .replace("\\u002F", "/", ignoreCase = true)
+        .replace("\\u0026", "&", ignoreCase = true)
+        .replace("&amp;", "&")
+
+    private fun extractPackedStream(unpacked: String): String? {
+        val patterns = listOf(
+            Regex("""sources\s*:\s*\[\s*\{[^}]*?file\s*:\s*['"]([^'"]+)['"]"""),
+            Regex("""wurl\s*=\s*['"]([^'"]+)['"]"""),
+            Regex("""['"]hls\d*['"]\s*:\s*["']([^"']+)["']"""),
+            Regex("""file\s*:\s*['"](https?://[^'"]+|//[^'"]+)['"]"""),
+        )
+        for (pattern in patterns) {
+            val match = pattern.find(unpacked) ?: continue
+            val value = match.groupValues[1].trim()
+            if (value.isNotBlank()) return value
+        }
+        return null
+    }
+
+    private suspend fun resolvePacked(url: String, referer: String?, provider: String): ResolvedStream {
         val page = Net.fetchRaw(url, referer = referer, httpClient = Net.hostClient)
         if (isCloudflareChallenge(page.html)) throw CaptchaRequiredException(page.finalUrl, referer, provider)
-        // Try VOE-style JSON first (alias domains)
+        val html = page.html
+        var source: String? = null
+        for (match in Regex("eval\\(function\\(p,a,c,k,e,d\\)[\\s\\S]*?</script>").findAll(html)) {
+            val block = match.value.substringBefore("</script>")
+            val unpacked = JsUnpacker(block).unpack() ?: continue
+            source = extractPackedStream(unpacked)
+            if (source != null) break
+        }
+        if (source == null) {
+            val start = html.indexOf("eval(function(p,a,c,k,e,d)")
+            if (start >= 0) {
+                val end = html.indexOf("</script>", start).let { if (it < 0) html.length else it }
+                JsUnpacker(html.substring(start, end)).unpack()?.let { source = extractPackedStream(it) }
+            }
+        }
+        if (source.isNullOrBlank()) {
+            val decoded = unescapeJsUrl(html)
+            source = HLS_URL_REGEX.find(decoded)?.value ?: MP4_URL_REGEX.find(decoded)?.value
+        }
+        if (source.isNullOrBlank()) throw SourceException(
+            "$provider: ${
+                t("resolution.provider_not_supported", provider)
+            }"
+        )
+        val streamUrl = absoluteUrl(page.finalUrl, source)
+            ?: if (source.startsWith("//")) "https:$source" else source
+        if (!isHttpUrl(streamUrl)) throw SourceException("$provider: ${t("stream.invalid_url")}")
+        return ResolvedStream(
+            url = streamUrl,
+            headers = hostHeaders(page.finalUrl),
+            isHls = streamUrl.substringBefore('?').contains(".m3u8", ignoreCase = true),
+        )
+    }
+
+    private suspend fun resolveStreamtape(url: String, referer: String?, provider: String): ResolvedStream {
+        val page = Net.fetchRaw(url, referer = referer, httpClient = Net.hostClient)
+        if (isCloudflareChallenge(page.html)) throw CaptchaRequiredException(page.finalUrl, referer, provider)
+        val regex =
+            Regex("""document\.getElementById\('botlink'\)\.innerHTML\s*=\s*['"]([^'"]+)['"]\s*\+\s*\(?['"]([^'"]+)['"]\)?\.substring\((\d+)\)""")
+        val match = regex.find(page.html)
+            ?: throw SourceException("$provider: ${t("stream.not_found")}")
+        val head = match.groupValues[1]
+        val tail = match.groupValues[2]
+        val index = match.groupValues[3].toIntOrNull() ?: 0
+        val suffix = if (index in 0..tail.length) tail.substring(index) else tail
+        val raw = head + suffix
+        val videoUrl = absoluteUrl(page.finalUrl, raw)
+            ?: if (raw.startsWith("//")) "https:$raw" else raw
+        if (!isRemoteHttpUrl(videoUrl)) throw SourceException("$provider: ${t("stream.invalid_address")}")
+        val resp = Net.execute(Net.newRequest(videoUrl, referer = page.finalUrl), Net.hostClient)
+        val finalUrl = resp.use { it.request.url.toString() }
+        return ResolvedStream(
+            url = finalUrl,
+            headers = hostHeaders(page.finalUrl),
+            isHls = finalUrl.substringBefore('?').contains(".m3u8", ignoreCase = true),
+        )
+    }
+
+    private fun findObjectLiteralAfter(text: String, marker: String): String? {
+        val markerIndex = text.indexOf(marker)
+        if (markerIndex < 0) return null
+        val start = text.indexOf('{', markerIndex)
+        if (start < 0) return null
+        var depth = 0
+        var inString: Char? = null
+        var escaped = false
+        for (i in start until text.length) {
+            if (i - start > MAX_OBJECT_LITERAL_CHARS) return null
+            val c = text[i]
+            if (inString != null) {
+                when {
+                    escaped -> escaped = false
+                    c == '\\' -> escaped = true
+                    c == inString -> inString = null
+                }
+            } else {
+                when (c) {
+                    '"', '\'' -> inString = c
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) return text.substring(start, i + 1)
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun decodeGuploadToken(token: String, key: String): String? = runCatching {
+        if (key.isEmpty() || key.length > 256 || token.length > 65_536) return null
+        val encoded = token.substringAfter('~')
+        val bytes = Base64.decode(encoded, Base64.DEFAULT)
+        if (bytes.size > 65_536) return null
+        val sb = StringBuilder(bytes.size)
+        for (i in bytes.indices) {
+            sb.append(((bytes[i].toInt() and 0xFF) xor key[i % key.length].code).toChar())
+        }
+        sb.toString()
+    }.getOrNull()
+
+    private suspend fun resolveGupload(url: String, referer: String?, provider: String): ResolvedStream {
+        val page = Net.fetchRaw(url, referer = referer, httpClient = Net.hostClient)
+        if (isCloudflareChallenge(page.html)) throw CaptchaRequiredException(page.finalUrl, referer, provider)
+        val html = page.html
+        var videoUrl: String? = null
+        for (marker in listOf("const config", "var config", "let config")) {
+            val json = findObjectLiteralAfter(html, marker) ?: continue
+            val value = runCatching { JSONObject(json).optString("videoUrl") }.getOrNull().orEmpty()
+            if (value.isNotBlank()) {
+                videoUrl = value
+                break
+            }
+        }
+        if (videoUrl == null) {
+            val listMatch = Regex("""_p\s*=\s*\[([^\]]+)]""").find(html)
+            val key = listMatch?.let { m ->
+                Regex("""['"]([^'"]+)['"]""").findAll(m.groupValues[1])
+                    .joinToString("") { it.groupValues[1] }
+                    .takeIf { it.isNotEmpty() }
+            }
+            if (key != null) {
+                for (tokenMatch in Regex("""[A-Za-z0-9+/=_-]+~[A-Za-z0-9+/=_-]+""").findAll(html)) {
+                    val decoded = decodeGuploadToken(tokenMatch.value, key) ?: continue
+                    val obj = runCatching { JSONObject(decoded) }.getOrNull() ?: continue
+                    val value = obj.optString("videoUrl").takeIf { it.isNotBlank() } ?: continue
+                    videoUrl = value
+                    break
+                }
+            }
+        }
+        if (videoUrl.isNullOrBlank()) throw SourceException("$provider: ${t("stream.not_found")}")
+        val finalUrl = absoluteUrl(page.finalUrl, videoUrl) ?: videoUrl
+        return ResolvedStream(
+            url = finalUrl,
+            headers = hostHeaders(page.finalUrl),
+            isHls = finalUrl.substringBefore('?').contains(".m3u8", ignoreCase = true),
+        )
+    }
+
+    private suspend fun resolveFirestream(url: String, referer: String?, provider: String): ResolvedStream {
+        val page = Net.fetchRaw(url, referer = referer, httpClient = Net.hostClient)
+        if (isCloudflareChallenge(page.html)) throw CaptchaRequiredException(page.finalUrl, referer, provider)
+        val doc = Jsoup.parse(page.html, page.finalUrl)
+        val dataRaw = doc.selectFirst("script#video-data")?.data()?.trim().orEmpty()
+        val root = runCatching { JSONObject(dataRaw) }.getOrNull()
+            ?: throw SourceException("$provider: ${t("stream.not_found")}")
+        val video = root.optJSONObject("video")
+            ?: throw SourceException("$provider: ${t("stream.not_found")}")
+        var source = video.optString("signedVideoUrl").takeIf { it.isNotBlank() }
+            ?: video.optString("signedVideoSdUrl").takeIf { it.isNotBlank() }
+        if (source == null) {
+            val blob = doc.selectFirst("script#token-blob")?.data()?.trim().orEmpty()
+            if (blob.isNotBlank()) {
+                val slug = runCatching { URI(url).path }.getOrNull().orEmpty().trim('/').substringAfterLast('/')
+                val origin = originOf(page.finalUrl)
+                val resp = Net.postJson(
+                    url = "$origin/api/videos/${encodePathSegment(slug)}/resolve",
+                    json = JSONObject().put("blob", blob).toString(),
+                    referer = page.finalUrl,
+                    headers = mapOf("Origin" to origin, "Content-Type" to "application/json"),
+                )
+                val body = resp.use { it.body?.string().orEmpty() }
+                val resolved = runCatching { JSONObject(body) }.getOrNull()
+                source = resolved?.optString("signedVideoUrl")?.takeIf { it.isNotBlank() }
+                    ?: resolved?.optString("signedVideoSdUrl")?.takeIf { it.isNotBlank() }
+            }
+        }
+        if (source.isNullOrBlank()) throw SourceException("$provider: ${t("stream.not_found")}")
+        val finalUrl = absoluteUrl(page.finalUrl, source) ?: source
+        val subtitles = ArrayList<SubtitleTrack>()
+        val origin = originOf(page.finalUrl)
+        video.optJSONArray("subtitles")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val file = obj.optString("url").ifBlank { obj.optString("file") }
+                val full = absoluteUrl(origin, file) ?: continue
+                val label = obj.optString("label").ifBlank { obj.optString("language") }
+                    .ifBlank { t("common.subtitles") }
+                subtitles.add(SubtitleTrack(full, label, languageFromLabel(label)))
+            }
+        }
+        return ResolvedStream(
+            url = finalUrl,
+            headers = hostHeaders(page.finalUrl),
+            isHls = finalUrl.substringBefore('?').contains(".m3u8", ignoreCase = true),
+            subtitles = subtitles,
+        )
+    }
+
+    private suspend fun resolveFlyFile(url: String, referer: String?, provider: String): ResolvedStream {
+        val code = runCatching { URI(url).path }.getOrNull().orEmpty().trim('/').substringAfterLast('/')
+        if (code.isBlank()) throw SourceException(
+            "$provider: ${
+                t("resolution.invalid_link")
+            }"
+        )
+        val api = "https://api.flyfile.app/api"
+        val safeCode = encodePathSegment(code)
+        val headers = mapOf(
+            "X-FlyFile-View" to "embed",
+            "X-Embed-Referrer" to (referer ?: originOf(url)),
+            "Accept" to "application/json, text/plain, */*",
+        )
+        val meta = Net.getText("$api/public/file/$safeCode", referer = url, headers = headers)
+        runCatching { JSONObject(meta) }.getOrNull()
+            ?: throw SourceException("$provider: ${t("stream.not_found")}")
+        val assign = Net.getText(
+            "$api/streaming/assign/$safeCode",
+            referer = url,
+            headers = headers + mapOf("X-Adblock-Detected" to "0"),
+        )
+        val json = JSONObject(assign)
+        val data = json.optJSONObject("data") ?: json
+        val host = data.optString("url").trimEnd('/')
+        val token = data.optString("token")
+        if (!isRemoteHttpUrl(host) || token.isBlank()) throw SourceException("$provider: ${t("stream.not_found")}")
+        val finalUrl = "$host/hls/${encodePathSegment(token)}/master.m3u8"
+        return ResolvedStream(
+            url = finalUrl,
+            headers = hostHeaders(url),
+            isHls = true,
+        )
+    }
+
+    private suspend fun resolveVidara(url: String, referer: String?, provider: String): ResolvedStream {
+        val code = runCatching { URI(url).path }.getOrNull().orEmpty().trim('/').substringAfterLast('/')
+        if (code.isBlank()) throw SourceException(
+            "$provider: ${
+                t("resolution.invalid_link")
+            }"
+        )
+        val origin = originOf(url)
+        val resp = Net.postJson(
+            url = "$origin/api/stream",
+            json = JSONObject().put("filecode", code).put("device", "web").toString(),
+            referer = url,
+            headers = mapOf("Origin" to origin, "Accept" to "application/json, text/plain, */*"),
+        )
+        val body = resp.use { it.body?.string().orEmpty() }
+        val json = runCatching { JSONObject(body) }.getOrNull()
+            ?: throw SourceException("$provider: ${t("stream.not_found")}")
+        val stream = json.optString("streaming_url").takeIf { it.isNotBlank() }
+            ?: throw SourceException("$provider: ${t("stream.not_found")}")
+        val subtitles = ArrayList<SubtitleTrack>()
+        json.optJSONArray("subtitles")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val file = obj.optString("file_path")
+                val full = absoluteUrl(url, file) ?: continue
+                val label = obj.optString("language").ifBlank { t("common.subtitles") }
+                subtitles.add(SubtitleTrack(full, label, languageFromLabel(label)))
+            }
+        }
+        val finalUrl = absoluteUrl(url, stream) ?: stream
+        return ResolvedStream(
+            url = finalUrl,
+            headers = hostHeaders(url),
+            isHls = finalUrl.substringBefore('?').contains(".m3u8", ignoreCase = true),
+            subtitles = subtitles,
+        )
+    }
+
+    private suspend fun resolveGeneric(
+        url: String,
+        referer: String?,
+        provider: String,
+        depth: Int,
+        visited: MutableSet<String>,
+    ): ResolvedStream {
+        val page = Net.fetchRaw(url, referer = referer, httpClient = Net.hostClient)
+        if (isCloudflareChallenge(page.html)) throw CaptchaRequiredException(page.finalUrl, referer, provider)
+        // Prefer the obfuscated JSON payload when the page includes one.
         JSON_SCRIPT_REGEX
             .findAll(page.html)
             .mapNotNull { VoeDecoder.decode(it.groupValues[1].trim()) }
@@ -751,28 +1108,32 @@ object Hosts {
                 if (source.isNotBlank()) {
                     return ResolvedStream(
                         url = source,
-                        headers = mapOf("Referer" to page.finalUrl, "User-Agent" to Net.UA),
+                        headers = hostHeaders(page.finalUrl),
                         isHls = source.contains(".m3u8"),
                     )
                 }
             }
-        val hls = HLS_URL_REGEX.find(page.html)?.value
+        val decoded = unescapeJsUrl(page.html)
+        val hls = HLS_URL_REGEX.find(decoded)?.value
         if (hls != null) {
-            return ResolvedStream(hls, mapOf("Referer" to page.finalUrl, "User-Agent" to Net.UA), isHls = true)
+            return ResolvedStream(hls, hostHeaders(page.finalUrl), isHls = true)
         }
-        val mp4 = MP4_URL_REGEX.find(page.html)?.value
+        val mp4 = MP4_URL_REGEX.find(decoded)?.value
         if (mp4 != null) {
-            return ResolvedStream(mp4, mapOf("Referer" to page.finalUrl, "User-Agent" to Net.UA), isHls = false)
+            return ResolvedStream(mp4, hostHeaders(page.finalUrl), isHls = false)
         }
         val iframe = Jsoup.parse(page.html, page.finalUrl).selectFirst("iframe[src]")?.attr("src")
-        if (!iframe.isNullOrBlank()) {
+        if (!iframe.isNullOrBlank() && depth < MAX_IFRAME_DEPTH) {
             val next = absoluteUrl(page.finalUrl, iframe)
             if (next != null && !isSameHost(next, page.finalUrl)) {
-                return resolve(next, page.finalUrl, provider)
+                return resolveInternal(next, page.finalUrl, provider, emptyList(), depth + 1, visited)
             }
         }
         throw SourceException(t("resolution.provider_not_supported", provider))
     }
+
+    private fun encodePathSegment(value: String): String =
+        java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
     private fun languageFromLabel(label: String): String? {
         val l = label.lowercase()
@@ -783,7 +1144,7 @@ object Hosts {
         }
     }
 
-    // --------------------------------------------------- Filemoon PoW (BLAKE3-like)
+    // ----------------------------------------------------- proof-of-work solver
 
     private const val BE = 512
     private const val LT = BE - 1
@@ -922,7 +1283,7 @@ object Hosts {
         }
 }
 
-/** VOE's obfuscated JSON payload decoder. */
+/** Decodes the obfuscated JSON payload embedded in hoster pages. */
 object VoeDecoder {
     private val patterns = listOf("@$", "^^", "~@", "%?", "*~", "!!", "#&")
 

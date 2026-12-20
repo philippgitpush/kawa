@@ -188,31 +188,33 @@ fun localizeMediaStatus(raw: String?): String? {
 /** Picks the default stream: first German stream if available, otherwise the first listed. */
 fun pickDefaultServer(servers: List<StreamServer>): StreamServer {
     if (servers.isEmpty()) throw SourceException(t("common.no_streams_found"))
-    return servers.firstOrNull { it.languageKind == LanguageKind.DUB && isGermanLanguageLabel(it.languageLabel) }
-        ?: servers.firstOrNull { isGermanLanguageLabel(it.languageLabel) }
-        ?: servers.firstOrNull { it.languageKind == LanguageKind.DUB }
-        ?: servers.first()
+    val ranked = rankServers(servers)
+    return ranked.firstOrNull { it.languageKind == LanguageKind.DUB && isGermanLanguageLabel(it.languageLabel) }
+        ?: ranked.firstOrNull { isGermanLanguageLabel(it.languageLabel) }
+        ?: ranked.firstOrNull { it.languageKind == LanguageKind.DUB }
+        ?: ranked.first()
 }
 
 /** Picks the server matching the user's last language/provider preference. */
 fun pickPreferredServer(servers: List<StreamServer>): StreamServer {
     if (servers.isEmpty()) throw SourceException(t("common.no_streams_found"))
+    val ranked = rankServers(servers)
     val lang = Store.lastLanguageKind
     val langLabel = Store.lastLanguageLabel
     val provider = Store.lastProvider
     val kindMatch = { s: StreamServer -> lang == null || s.languageKind == lang }
     val providerMatch = { s: StreamServer ->
-        provider != null && s.provider.startsWith(provider, ignoreCase = true)
+        provider != null && s.provider.startsWith(provider, ignoreCase = true) && ServerRanking.risk(s) < 2
     }
     val isGerman = { s: StreamServer -> isGermanLanguageLabel(s.languageLabel) }
-    return servers.firstOrNull { langLabel != null && it.languageLabel == langLabel && providerMatch(it) }
-        ?: servers.firstOrNull { langLabel != null && it.languageLabel == langLabel }
-        ?: servers.firstOrNull { kindMatch(it) && isGerman(it) && providerMatch(it) }
-        ?: servers.firstOrNull { kindMatch(it) && isGerman(it) }
-        ?: servers.firstOrNull { kindMatch(it) && providerMatch(it) }
-        ?: servers.firstOrNull { kindMatch(it) }
-        ?: servers.firstOrNull { providerMatch(it) }
-        ?: servers.first()
+    return ranked.firstOrNull { langLabel != null && it.languageLabel == langLabel && providerMatch(it) }
+        ?: ranked.firstOrNull { langLabel != null && it.languageLabel == langLabel }
+        ?: ranked.firstOrNull { kindMatch(it) && isGerman(it) && providerMatch(it) }
+        ?: ranked.firstOrNull { kindMatch(it) && isGerman(it) }
+        ?: ranked.firstOrNull { kindMatch(it) && providerMatch(it) }
+        ?: ranked.firstOrNull { kindMatch(it) }
+        ?: ranked.firstOrNull { providerMatch(it) }
+        ?: ranked.first()
 }
 
 

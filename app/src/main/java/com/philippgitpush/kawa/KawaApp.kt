@@ -62,7 +62,7 @@ class KawaApp : Application(), SingletonImageLoader.Factory {
             .components {
                 add(OkHttpNetworkFetcherFactory(callFactory = { imageClient }))
             }
-            // Covers stay on disk across launches so the scraping sites are hit once, not per screen.
+            // Covers stay on disk across launches so remote images are fetched once, not per screen.
             // 128 MB is plenty for the small WebP variants (~40 KB each) and leaves room on 2 GB TV boxes.
             .diskCache {
                 DiskCache.Builder()
@@ -95,6 +95,14 @@ class KawaApp : Application(), SingletonImageLoader.Factory {
          */
         private val imageClient: okhttp3.OkHttpClient by lazy {
             Net.hostClient.newBuilder()
+                .addInterceptor { chain ->
+                    val request = chain.request()
+                    if (request.header("User-Agent") != null) {
+                        chain.proceed(request)
+                    } else {
+                        chain.proceed(request.newBuilder().header("User-Agent", Net.UA).build())
+                    }
+                }
                 .dispatcher(
                     Dispatcher().apply {
                         maxRequests = 8

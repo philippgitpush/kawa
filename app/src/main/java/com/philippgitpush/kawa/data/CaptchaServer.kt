@@ -307,8 +307,8 @@ object LocalWebServer {
     }
 
     /**
-     * Relative/dynamic navigations inside the proxied page (e.g. Doodstream's Play button) resolve
-     * against the TV's server origin. Redirect them back through the proxy using the page's
+     * Relative/dynamic navigations inside the proxied page (for example embedded player buttons)
+     * resolve against the TV's server origin. Redirect them through the proxy using the page's
      * upstream URL from the Referer header instead of returning 404.
      */
     private fun handleFallback(req: HttpReq, out: OutputStream) {

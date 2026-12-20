@@ -108,6 +108,7 @@ import com.philippgitpush.kawa.data.ProgressEntry
 import com.philippgitpush.kawa.data.ResolvedStream
 import com.philippgitpush.kawa.data.SeasonRef
 import com.philippgitpush.kawa.data.ServerCache
+import com.philippgitpush.kawa.data.ServerRanking
 import com.philippgitpush.kawa.data.SkipIntroPrefs
 import com.philippgitpush.kawa.data.SkipSegment
 import com.philippgitpush.kawa.data.SkipTimes
@@ -745,12 +746,13 @@ fun PlayerScreen(
         }
     }
 
-    fun switchServer(server: com.philippgitpush.kawa.data.StreamServer) {
+    fun switchServer(server: com.philippgitpush.kawa.data.StreamServer, markPreviousTried: Boolean = false) {
         if (server == currentServer) {
             closeMenu()
             return
         }
         saveProgressNow()
+        val previous = currentServer
         Store.lastProvider = server.provider.substringBefore(" (").trim()
         Store.lastLanguageKind = server.languageKind
         Store.lastLanguageLabel = server.languageLabel
@@ -763,7 +765,7 @@ fun PlayerScreen(
         playbackError = null
         activeCaptcha?.let { CaptchaBroker.markFailed(it.id, t("status.cancelled")) }
         activeCaptcha = null
-        triedKeys = setOf(server.playUrl)
+        triedKeys = if (markPreviousTried) setOf(server.playUrl, previous.playUrl) else setOf(server.playUrl)
         lastInteraction[0] = System.currentTimeMillis()
         phase = Phase.Resolving
         currentServer = server
@@ -1049,7 +1051,10 @@ fun PlayerScreen(
         val retryingCaptcha = phase is Phase.Captcha
         val silentProbe = retryingCaptcha && captchaSilentProbe
         captchaSilentProbe = false
-        if (!retryingCaptcha) phase = Phase.Resolving
+        if (!retryingCaptcha) {
+            runCatching { exo.pause() }
+            phase = Phase.Resolving
+        }
         playbackError = null
         android.util.Log.i(
             "KawaPlay",
@@ -1066,6 +1071,7 @@ fun PlayerScreen(
                 val cap = activeCaptcha
                 if (retryingCaptcha && cap != null) {
                     if (!silentProbe) CaptchaBroker.markFailed(cap.id, t("common.timeout"))
+                    runCatching { exo.pause() }
                     phase = Phase.Captcha(cap)
                 } else {
                     failCurrentServer(t("common.timeout"))
@@ -1074,6 +1080,7 @@ fun PlayerScreen(
             }
             android.util.Log.i("KawaPlay", "resolved hls=${stream.isHls} subs=${stream.subtitles.size}")
             val cap = activeCaptcha
+            val hadCaptcha = cap != null
             if (cap != null) {
                 CaptchaBroker.markSuccess(cap.id)
                 activeCaptcha = null
@@ -1099,6 +1106,8 @@ fun PlayerScreen(
                 ok
             } ?: false
             if (ready) {
+                if (hadCaptcha) ServerRanking.markCaptcha(currentServer)
+                else ServerRanking.markPlayable(currentServer)
                 phase = Phase.Ready
             } else {
                 android.util.Log.i(
@@ -1111,6 +1120,8 @@ fun PlayerScreen(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: CaptchaRequiredException) {
+            ServerRanking.markCaptcha(currentServer)
+            runCatching { exo.pause() }
             val existing = activeCaptcha
             if (existing != null && existing.state.value !is CaptchaState.Pending && !silentProbe) {
                 CaptchaBroker.markFailed(
@@ -1128,6 +1139,7 @@ fun PlayerScreen(
             val cap = activeCaptcha
             if (cap != null) {
                 if (!silentProbe) CaptchaBroker.markFailed(cap.id, msg)
+                runCatching { exo.pause() }
                 phase = Phase.Captcha(cap)
             } else {
                 failCurrentServer(msg)
@@ -1473,6 +1485,13 @@ fun PlayerScreen(
             },
             onCancel = {
                 cancelCaptcha(session)
+            },
+            serverOptions = currentServers,
+            currentServer = currentServer,
+            onSelectServer = { server ->
+                CaptchaBroker.markFailed(session.id, t("status.cancelled"))
+                activeCaptcha = null
+                switchServer(server, markPreviousTried = true)
             },
         )
         return

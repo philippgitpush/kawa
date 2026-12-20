@@ -38,10 +38,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -75,6 +79,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.BarcodeFormat
@@ -89,10 +95,13 @@ import com.philippgitpush.kawa.data.LocalWebServer
 import com.philippgitpush.kawa.data.Net
 import com.philippgitpush.kawa.data.Store
 import com.philippgitpush.kawa.data.ResolvedStream
+import com.philippgitpush.kawa.data.StreamServer
 import com.philippgitpush.kawa.data.VoeDecoder
 import com.philippgitpush.kawa.data.WebBridge
 import com.philippgitpush.kawa.data.Work
 import com.philippgitpush.kawa.data.isLocalHost
+import com.philippgitpush.kawa.data.isHttpUrl
+import com.philippgitpush.kawa.data.isRemoteHttpUrl
 import com.philippgitpush.kawa.data.isSafeWebUrl
 import com.philippgitpush.kawa.data.localIpAddress
 import com.philippgitpush.kawa.data.t
@@ -142,11 +151,20 @@ fun CaptchaScreen(
     session: CaptchaSession,
     onRetry: () -> Unit,
     onCancel: () -> Unit,
+    serverOptions: List<StreamServer> = emptyList(),
+    currentServer: StreamServer? = null,
+    onSelectServer: ((StreamServer) -> Unit)? = null,
 ) {
     val state by session.state.collectAsState()
     val autoFailed by session.autoFailed.collectAsState()
     val showManual = autoFailed || state is CaptchaState.Failed
     val lifecycleOwner = LocalLifecycleOwner.current
+    val alternatives = remember(serverOptions, currentServer, onSelectServer) {
+        if (onSelectServer == null) emptyList()
+        else serverOptions.filter { it != currentServer }
+    }
+    val switchVisible = alternatives.isNotEmpty() && state !is CaptchaState.Success
+    var pickerOpen by remember(session.id) { mutableStateOf(false) }
     val url = remember(session.id) {
         LocalWebServer.ensureStarted()
         val host = Store.captchaHostOverride ?: localIpAddress()
@@ -157,9 +175,19 @@ fun CaptchaScreen(
     val qr = rememberQrBitmap(url, showManual)
     val cancelFocus = remember { FocusRequester() }
     val retryFocus = remember { FocusRequester() }
+    val switchFocus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     val contentReturn = LocalContentFocusReturn.current
-    var retryFocused by remember { mutableStateOf(false) }
+    val retryVisible = state is CaptchaState.Failed
+    val actionFocuses = buildList {
+        if (retryVisible) add(retryFocus)
+        if (switchVisible) add(switchFocus)
+        add(cancelFocus)
+    }
+    val retryIndex = actionFocuses.indexOf(retryFocus)
+    val switchIndex = actionFocuses.indexOf(switchFocus)
+    val cancelIndex = actionFocuses.lastIndex
+    var focusedAction by remember { mutableStateOf(cancelIndex) }
     val context = LocalContext.current
     val control = remember(session.id) { WebCaptchaControl() }
     var webView by remember { mutableStateOf<WebView?>(null) }
@@ -254,10 +282,12 @@ fun CaptchaScreen(
         if (state is CaptchaState.Solving) syncWebViewCookies(wv, session, control)
     }
 
-    LaunchedEffect(showManual, state) {
+    LaunchedEffect(showManual, state, switchVisible) {
         when {
             state is CaptchaState.Failed -> {
+                focusedAction = retryIndex
                 if (!requestFocusNow(retryFocus, attempts = 12)) {
+                    focusedAction = cancelIndex
                     requestFocusNow(cancelFocus, attempts = 12)
                 }
             }
@@ -265,6 +295,7 @@ fun CaptchaScreen(
             else -> {
                 // Stable always-present action; requesting the already-focused node is a no-op
                 // and avoids focus flicker during state transitions (e.g. preview cycles).
+                focusedAction = cancelIndex
                 requestFocusNow(cancelFocus, attempts = 12)
             }
         }
@@ -275,6 +306,7 @@ fun CaptchaScreen(
     SideEffect {
         contentReturn?.onReturnFocus = {
             val target = if (state is CaptchaState.Failed) retryFocus else cancelFocus
+            focusedAction = actionFocuses.indexOf(target).let { if (it < 0) cancelIndex else it }
             scope.launch { requestFocusNow(target, attempts = 10) }
             true
         }
@@ -286,12 +318,28 @@ fun CaptchaScreen(
             .background(Palette.Deep)
             .directionKeyHandler { key ->
                 when (key) {
-                    // Trap horizontal focus inside the modal so left can't slip into the nav rail.
-                    Key.DirectionLeft, Key.DirectionRight -> true
+                    Key.DirectionLeft, Key.DirectionRight -> {
+                        if (switchVisible) {
+                            val toSwitch = key == Key.DirectionLeft
+                            focusedAction = if (toSwitch) switchIndex else cancelIndex
+                            scope.launch {
+                                requestFocusNow(if (toSwitch) switchFocus else cancelFocus, attempts = 8)
+                            }
+                        }
+                        true
+                    }
+
                     Key.DirectionUp, Key.DirectionDown -> {
-                        if (state is CaptchaState.Failed) {
-                            val target = if (retryFocused) cancelFocus else retryFocus
-                            scope.launch { requestFocusNow(target, attempts = 8) }
+                        if (retryVisible) {
+                            val rowFocus = if (switchVisible) switchFocus else cancelFocus
+                            val rowIndex = if (switchVisible) switchIndex else cancelIndex
+                            if (key == Key.DirectionUp && focusedAction != retryIndex) {
+                                focusedAction = retryIndex
+                                scope.launch { requestFocusNow(retryFocus, attempts = 8) }
+                            } else if (key == Key.DirectionDown && focusedAction == retryIndex) {
+                                focusedAction = rowIndex
+                                scope.launch { requestFocusNow(rowFocus, attempts = 8) }
+                            }
                         }
                         true
                     }
@@ -420,17 +468,30 @@ fun CaptchaScreen(
                             t("common.try_again"),
                             onClick = onRetry,
                             focusRequester = retryFocus,
-                            onFocusChanged = { retryFocused = it },
+                            onFocusChanged = { if (it) focusedAction = retryIndex },
                         )
                     }
                 }
-                Spacer(Modifier.height(14.dp))
-                SecondaryButton(
-                    text = if (state is CaptchaState.Success) t("common.close") else t("common.cancel"),
-                    onClick = onCancel,
-                    focusRequester = cancelFocus,
-                    onFocusChanged = { if (it) retryFocused = false },
-                )
+                Spacer(Modifier.height(if (state is CaptchaState.Failed) 10.dp else 14.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (switchVisible) {
+                        SecondaryButton(
+                            text = t("captcha.switch_source"),
+                            onClick = { pickerOpen = true },
+                            focusRequester = switchFocus,
+                            onFocusChanged = { if (it) focusedAction = switchIndex },
+                        )
+                    }
+                    SecondaryButton(
+                        text = if (state is CaptchaState.Success) t("common.close") else t("common.cancel"),
+                        onClick = onCancel,
+                        focusRequester = cancelFocus,
+                        onFocusChanged = { if (it) focusedAction = cancelIndex },
+                    )
+                }
             }
 
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -474,6 +535,108 @@ fun CaptchaScreen(
                             if (webView === wv) webView = null
                         },
                         modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+    }
+    if (pickerOpen && alternatives.isNotEmpty() && onSelectServer != null) {
+        CaptchaSourcePicker(
+            options = alternatives,
+            onSelect = { server ->
+                pickerOpen = false
+                onSelectServer(server)
+            },
+            onDismiss = { pickerOpen = false },
+        )
+    }
+}
+
+@Composable
+private fun CaptchaSourcePicker(
+    options: List<StreamServer>,
+    onSelect: (StreamServer) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val firstFocus = remember { FocusRequester() }
+    val backFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { requestFocusNow(firstFocus, attempts = 20) }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        ProvideKawaDensity {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Palette.Deep.copy(alpha = 0.82f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(560.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Palette.Card)
+                        .border(1.dp, Palette.HairlineStrong, RoundedCornerShape(16.dp))
+                        .padding(24.dp),
+                ) {
+                    Text(
+                        text = t("captcha.choose_source"),
+                        color = Palette.Text,
+                        style = MaterialTheme.typography.headlineSmall,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        options.forEachIndexed { index, server ->
+                            TvClickable(
+                                onClick = { onSelect(server) },
+                                modifier = Modifier.fillMaxWidth(),
+                                focusRequester = if (index == 0) firstFocus else null,
+                            ) { focused ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (focused) Palette.RaisedHigh else Palette.Card)
+                                        .border(
+                                            width = if (focused) 2.dp else 1.dp,
+                                            color = if (focused) Palette.AccentHigh else Palette.HairlineStrong,
+                                            shape = RoundedCornerShape(8.dp),
+                                        )
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = server.displayLabel,
+                                            color = Palette.Text,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            maxLines = 1,
+                                        )
+                                        if (server.languageLabel.isNotBlank()) {
+                                            Text(
+                                                text = server.languageLabel,
+                                                color = Palette.Muted,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    SecondaryButton(
+                        text = t("common.back"),
+                        onClick = onDismiss,
+                        focusRequester = backFocus,
                     )
                 }
             }
@@ -725,6 +888,7 @@ private fun createCaptchaWebView(
     }
 
     val adBlockJs = buildAdBlockJs(targetHost)
+    val currentPageUrl = java.util.concurrent.atomic.AtomicReference<String?>(null)
 
     wv.webChromeClient = object : WebChromeClient() {
         override fun onCloseWindow(window: WebView?) {
@@ -734,6 +898,7 @@ private fun createCaptchaWebView(
     wv.webViewClient = object : WebViewClient() {
         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
             super.onPageStarted(view, url, favicon)
+            if (!url.isNullOrBlank()) currentPageUrl.set(url)
             Log.i("KawaCaptcha", "webview start $url")
             onPageState(false)
             if (view != null) {
@@ -744,6 +909,7 @@ private fun createCaptchaWebView(
 
         override fun onPageFinished(view: WebView?, url: String?) {
             super.onPageFinished(view, url)
+            if (!url.isNullOrBlank()) currentPageUrl.set(url)
             Log.i("KawaCaptcha", "webview finish $url")
             onPageState(true)
             if (view != null) {
@@ -812,6 +978,24 @@ private fun createCaptchaWebView(
                     ByteArrayInputStream(EMPTY_BYTES)
                 )
             }
+            val path = uri.path?.lowercase().orEmpty()
+            val isMedia = path.contains(".m3u8") || path.contains(".mp4")
+            if (isMedia && WebBridge.resolve(session.targetUrl) == null && isRemoteHttpUrl(uri.toString())) {
+                val referer = currentPageUrl.get()?.takeIf { isHttpUrl(it) } ?: session.targetUrl
+                runCatching {
+                    Log.i("KawaCaptcha", "captured media request host=$host")
+                    WebBridge.publish(
+                        session.targetUrl,
+                        ResolvedStream(
+                            url = uri.toString(),
+                            headers = mapOf("Referer" to referer, "User-Agent" to Net.UA),
+                            isHls = path.contains(".m3u8"),
+                            subtitles = emptyList(),
+                        ),
+                    )
+                    session.requestProbe()
+                }
+            }
             return null
         }
     }
@@ -864,9 +1048,9 @@ private suspend fun captureInto(
 }
 
 private fun publishWebStreamUrl(wv: WebView, session: CaptchaSession, src: String) {
-    if (!(src.startsWith("http://") || src.startsWith("https://"))) return
+    if (!isRemoteHttpUrl(src)) return
     if (WebBridge.resolve(session.targetUrl)?.url == src) return
-    val pageUrl = wv.url?.takeIf { it.startsWith("http") } ?: session.targetUrl
+    val pageUrl = wv.url?.takeIf { isHttpUrl(it) } ?: session.targetUrl
     Log.i("KawaCaptcha", "extracted stream src=${src.substringBefore('?').take(140)}")
     WebBridge.publish(
         session.targetUrl,
@@ -883,7 +1067,7 @@ private fun publishWebStreamUrl(wv: WebView, session: CaptchaSession, src: Strin
 private fun parseJsUrl(raw: String): String? =
     runCatching { org.json.JSONTokener(raw).nextValue() as? String }.getOrNull()
         ?.trim()
-        ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+        ?.takeIf { isRemoteHttpUrl(it) }
 
 private fun extractWebStreamUrl(wv: WebView, session: CaptchaSession) {
     val job = runCatching {
@@ -924,7 +1108,7 @@ private fun extractWebStreamUrlFromJson(wv: WebView, session: CaptchaSession) {
                 if (candidate.isBlank()) continue
                 val decoded = VoeDecoder.decode(candidate) ?: continue
                 val src = decoded.optString("source")
-                if (src.startsWith("http")) {
+                if (isRemoteHttpUrl(src)) {
                     publishWebStreamUrl(wv, session, src)
                     break
                 }
@@ -935,9 +1119,9 @@ private fun extractWebStreamUrlFromJson(wv: WebView, session: CaptchaSession) {
 
 private fun syncWebViewCookies(wv: WebView, session: CaptchaSession, control: WebCaptchaControl): Boolean {
     val baseUrls = LinkedHashSet<String>()
-    session.targetUrl.takeIf { it.startsWith("http") }?.let { baseUrls.add(it) }
-    wv.url?.takeIf { it.startsWith("http") }?.let { baseUrls.add(it) }
-    session.refererUrl?.takeIf { it.startsWith("http") }?.let { baseUrls.add(it) }
+    session.targetUrl.takeIf { isHttpUrl(it) }?.let { baseUrls.add(it) }
+    wv.url?.takeIf { isHttpUrl(it) }?.let { baseUrls.add(it) }
+    session.refererUrl?.takeIf { isHttpUrl(it) }?.let { baseUrls.add(it) }
     if (baseUrls.isEmpty()) return false
     val candidates = LinkedHashSet<String>(baseUrls)
     for (u in baseUrls) {

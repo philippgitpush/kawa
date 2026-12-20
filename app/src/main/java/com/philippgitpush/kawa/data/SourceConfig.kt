@@ -110,6 +110,7 @@ data class ValueSpec(
     val previousSibling: PreviousSiblingSpec? = null,
     val substringAfter: String? = null,
     val trimChars: String? = null,
+    val valueMap: Map<String, String> = emptyMap(),
 )
 
 data class RequestConfig(
@@ -119,6 +120,7 @@ data class RequestConfig(
     val headers: List<Pair<String, String>> = emptyList(),
     val referer: String? = null,
     val client: String = "source",
+    val jsonBody: List<Pair<String, String>> = emptyList(),
 )
 
 data class ImageSourceConfig(val context: String = "self", val selector: String? = null)
@@ -146,6 +148,7 @@ data class MediaMapConfig(
     val imageRole: ImageRoleConfig? = null,
     val fallbackTitleFromId: Boolean = true,
     val requireTitle: Boolean = false,
+    val kind: ValueSpec? = null,
 )
 
 data class HeroConfig(val itemSelector: String, val map: MediaMapConfig)
@@ -185,11 +188,22 @@ data class FallbackRowConfig(
     val title: String,
 )
 
+data class JsonRowConfig(
+    val arrayPath: String = "",
+    val request: RequestConfig? = null,
+    val title: ValueSpec? = null,
+    val itemsPath: String = "",
+    val map: JsonMediaMapConfig,
+    val take: Int? = null,
+)
+
 data class HomeConfig(
     val request: RequestConfig,
     val hero: HeroConfig?,
     val rows: List<RowConfig>,
     val fallbackRow: FallbackRowConfig?,
+    val jsonStartRegex: String? = null,
+    val jsonRows: List<JsonRowConfig> = emptyList(),
 )
 
 data class JsonMediaMapConfig(
@@ -197,6 +211,7 @@ data class JsonMediaMapConfig(
     val title: List<ValueSpec>,
     val poster: ValueSpec? = null,
     val banner: ValueSpec? = null,
+    val kind: ValueSpec? = null,
 )
 
 data class SearchSourceConfig(
@@ -207,6 +222,7 @@ data class SearchSourceConfig(
     val arrayPath: String? = null,
     val jsonMap: JsonMediaMapConfig? = null,
     val merge: String = "overwrite",
+    val jsonStartRegex: String? = null,
 )
 
 data class SearchConfig(
@@ -240,29 +256,52 @@ data class GenreFilterConfig(
     val requireIdPrefix: String? = null,
 )
 
-data class GenresConfig(
-    val request: RequestConfig,
-    val itemSelector: String,
+data class JsonGenresConfig(
+    val arrayPath: String,
     val id: ValueSpec,
     val name: ValueSpec,
     val filter: GenreFilterConfig = GenreFilterConfig(),
+)
+
+data class GenresConfig(
+    val request: RequestConfig,
+    val itemSelector: String = "",
+    val id: ValueSpec? = null,
+    val name: ValueSpec? = null,
+    val filter: GenreFilterConfig = GenreFilterConfig(),
     val nameFallbackFromIdSlug: Boolean = false,
+    val jsonStartRegex: String? = null,
+    val json: JsonGenresConfig? = null,
+)
+
+data class JsonGenreConfig(
+    val jsonStartRegex: String? = null,
+    val arrayPath: String,
+    val map: JsonMediaMapConfig,
+    val hasMorePath: String? = null,
 )
 
 data class GenreConfig(
     val request: RequestConfig,
-    val itemSelector: String,
+    val itemSelector: String = "",
     val map: MediaMapConfig? = null,
     val pagination: PaginationConfig? = null,
     val yearFilter: YearFilterConfig? = null,
+    val json: JsonGenreConfig? = null,
 )
 
 data class GenreListConfig(
-    val selectors: List<String>,
+    val selectors: List<String> = emptyList(),
     val filter: GenreFilterConfig = GenreFilterConfig(),
+    val json: ValueSpec? = null,
 )
 
-data class ListSelectorConfig(val selector: String, val take: Int? = null, val attr: String = "text")
+data class ListSelectorConfig(
+    val selector: String = "",
+    val take: Int? = null,
+    val attr: String = "text",
+    val json: ValueSpec? = null,
+)
 
 data class SeasonsConfig(
     val selector: String,
@@ -275,6 +314,15 @@ data class SeasonsConfig(
     val movieLast: Boolean = true,
 )
 
+data class JsonSeasonsConfig(
+    val array: ValueSpec,
+    val number: ValueSpec,
+    val label: ValueSpec? = null,
+    val minNumber: Int = 1,
+    val idTemplate: String = "\${media.id}#\${number}",
+    val labelPrefix: String = "Staffel",
+)
+
 data class DetailsConfig(
     val request: RequestConfig,
     val title: List<ValueSpec>,
@@ -284,11 +332,39 @@ data class DetailsConfig(
     val year: List<ValueSpec> = emptyList(),
     val rating: ValueSpec? = null,
     val seasons: SeasonsConfig? = null,
+    val jsonSeasons: JsonSeasonsConfig? = null,
     val poster: ImagePickConfig? = null,
     val posterFallbackValue: ValueSpec? = null,
     val banner: ImagePickConfig? = null,
     val bannerFallbackValue: ValueSpec? = null,
     val isMovie: Boolean = false,
+    val kind: ValueSpec? = null,
+    val embeddedJson: Boolean = false,
+)
+
+data class JsonSkipConfig(
+    val value: ValueSpec,
+    val inValues: List<String> = emptyList(),
+    val contains: List<String> = emptyList(),
+)
+
+data class RequestStep(
+    val request: RequestConfig,
+    val whenTemplate: String? = null,
+    val unlessTemplate: String? = null,
+    val embeddedJson: Boolean = false,
+    val extract: Map<String, ValueSpec> = emptyMap(),
+)
+
+data class JsonEpisodesConfig(
+    val steps: List<RequestStep>,
+    val arrayPath: String,
+    val number: ValueSpec,
+    val title: ValueSpec? = null,
+    val originalTitle: ValueSpec? = null,
+    val idTemplate: String = "\${season.media}#\${season.number}#\${number}",
+    val skipIf: JsonSkipConfig? = null,
+    val titleFallbackPrefix: String = "Episode",
 )
 
 data class EpisodesConfig(
@@ -325,6 +401,22 @@ data class ServerRowsConfig(
     val itemFields: ServerItemFields,
 )
 
+data class JsonServerFields(
+    val playUrl: ValueSpec,
+    val provider: ValueSpec? = null,
+    val language: ValueSpec? = null,
+    val quality: ValueSpec? = null,
+    val defaultProvider: String = "Hoster",
+    val defaultLanguage: String = "Deutsch",
+    val skipIf: List<JsonSkipConfig> = emptyList(),
+)
+
+data class JsonServersConfig(
+    val steps: List<RequestStep>,
+    val arrayPaths: List<String>,
+    val fields: JsonServerFields,
+)
+
 data class ServersConfig(
     val request: RequestConfig,
     val pageIdMode: String = "episodeOrMedia",
@@ -333,6 +425,7 @@ data class ServersConfig(
     val itemFields: ServerItemFields? = null,
     val rows: ServerRowsConfig? = null,
     val dedupeStages: List<List<String>> = listOf(listOf("playUrl")),
+    val json: JsonServersConfig? = null,
 )
 
 data class RedirectPatternConfig(val regex: String, val group: Int = 1)
@@ -386,6 +479,14 @@ data class TokenExchangeResolveConfig(
     val errorMissingHoster: String,
 ) : ResolveConfig
 
+data class HostHandlerConfig(val contains: String, val handler: String)
+
+data class HosterResolveConfig(
+    val referer: String? = null,
+    val hostHandlers: List<HostHandlerConfig> = emptyList(),
+    val webFallbackHosts: List<String> = emptyList(),
+) : ResolveConfig
+
 sealed interface ResolveConfig
 
 data class SourceDefinition(
@@ -409,6 +510,7 @@ data class SourceDefinition(
     val genre: GenreConfig,
     val details: DetailsConfig,
     val episodes: EpisodesConfig?,
+    val jsonEpisodes: JsonEpisodesConfig?,
     val servers: ServersConfig,
     val resolve: ResolveConfig,
 )
@@ -441,6 +543,22 @@ object SourcePackageParser {
                     title = f.optString("title", "Filme"),
                 )
             },
+            jsonStartRegex = homeObj.strOrNull("jsonStartRegex"),
+            jsonRows = homeObj.optJSONArray("jsonRows")?.let { arr ->
+                (0 until arr.length()).mapNotNull { idx ->
+                    arr.optJSONObject(idx)?.let { r ->
+                        val mapObj = r.optJSONObject("map") ?: r.optJSONObject("mediaMap") ?: return@let null
+                        JsonRowConfig(
+                            arrayPath = r.optString("arrayPath", ""),
+                            request = r.optJSONObject("request")?.let { parseRequest(it, defaultUrl = null) },
+                            title = r.optJSONObject("title")?.let(::parseValueSpec),
+                            itemsPath = r.optString("itemsPath", ""),
+                            map = parseJsonMediaMap(mapObj),
+                            take = if (r.has("take")) r.optInt("take") else null,
+                        )
+                    }
+                }
+            } ?: emptyList(),
         )
 
         val searchObj = o.optJSONObject("search") ?: JSONObject()
@@ -462,6 +580,7 @@ object SourcePackageParser {
                                 title = titleSpecs,
                                 poster = jm.optJSONObject("poster")?.let(::parseValueSpec),
                                 banner = jm.optJSONObject("banner")?.let(::parseValueSpec),
+                                kind = jm.optJSONObject("kind")?.let(::parseValueSpec),
                             )
                         }
                         SearchSourceConfig(
@@ -472,6 +591,7 @@ object SourcePackageParser {
                             arrayPath = s.strOrNull("arrayPath"),
                             jsonMap = jsonMap,
                             merge = s.optString("merge", "overwrite"),
+                            jsonStartRegex = s.strOrNull("jsonStartRegex"),
                         )
                     }
                 }
@@ -479,27 +599,58 @@ object SourcePackageParser {
         )
 
         val genresObj = o.optJSONObject("genres") ?: error("source $id: genres missing")
+        val genresJson = genresObj.optJSONObject("json")?.let { j ->
+            JsonGenresConfig(
+                arrayPath = j.strOrNull("arrayPath") ?: error("source $id: genres.json.arrayPath missing"),
+                id = j.optJSONObject("id")?.let(::parseValueSpec)
+                    ?: error("source $id: genres.json.id missing"),
+                name = j.optJSONObject("name")?.let(::parseValueSpec)
+                    ?: error("source $id: genres.json.name missing"),
+                filter = parseGenreFilter(j.optJSONObject("filter")),
+            )
+        }
         val genres = GenresConfig(
             request = parseRequest(genresObj.optJSONObject("request"), defaultUrl = baseUrl),
-            itemSelector = genresObj.strOrNull("itemSelector") ?: error("source $id: genres.itemSelector missing"),
-            id = genresObj.optJSONObject("id")?.let(::parseValueSpec)
-                ?: error("source $id: genres.id missing"),
-            name = genresObj.optJSONObject("name")?.let(::parseValueSpec)
-                ?: error("source $id: genres.name missing"),
+            itemSelector = genresObj.strOrNull("itemSelector").orEmpty(),
+            id = genresObj.optJSONObject("id")?.let(::parseValueSpec),
+            name = genresObj.optJSONObject("name")?.let(::parseValueSpec),
             filter = parseGenreFilter(genresObj.optJSONObject("filter")),
             nameFallbackFromIdSlug = genresObj.optBoolean("nameFallbackFromIdSlug", false),
+            jsonStartRegex = genresObj.strOrNull("jsonStartRegex"),
+            json = genresJson,
         )
+        if (genres.json == null) {
+            require(genres.itemSelector.isNotBlank()) { "source $id: genres.itemSelector missing" }
+            require(genres.id != null) { "source $id: genres.id missing" }
+            require(genres.name != null) { "source $id: genres.name missing" }
+        }
 
         val genreObj = o.optJSONObject("genre") ?: error("source $id: genre missing")
+        val genreJson = genreObj.optJSONObject("json")?.let { j ->
+            val mapObj = j.optJSONObject("map") ?: j.optJSONObject("mediaMap")
+            ?: error("source $id: genre.json.map missing")
+            JsonGenreConfig(
+                jsonStartRegex = j.strOrNull("jsonStartRegex"),
+                arrayPath = j.strOrNull("arrayPath") ?: error("source $id: genre.json.arrayPath missing"),
+                map = parseJsonMediaMap(mapObj),
+                hasMorePath = j.strOrNull("hasMorePath"),
+            )
+        }
         val genre = GenreConfig(
             request = parseRequest(genreObj.optJSONObject("request"), defaultUrl = "\${baseUrl}\${genreId}"),
-            itemSelector = genreObj.strOrNull("itemSelector") ?: error("source $id: genre.itemSelector missing"),
+            itemSelector = genreObj.strOrNull("itemSelector").orEmpty(),
             map = genreObj.optJSONObject("map")?.let(::parseMediaMap),
             pagination = parsePagination(genreObj.optJSONObject("pagination")),
             yearFilter = parseYearFilter(genreObj.optJSONObject("yearFilter")),
+            json = genreJson,
         )
+        if (genre.json == null) {
+            require(genre.itemSelector.isNotBlank()) { "source $id: genre.itemSelector missing" }
+        }
 
         val detailsObj = o.optJSONObject("details") ?: error("source $id: details missing")
+        val seasonsObj = detailsObj.optJSONObject("seasons")
+        val jsonSeasons = seasonsObj?.optJSONObject("json")?.let(::parseJsonSeasons)
         val details = DetailsConfig(
             request = parseRequest(detailsObj.optJSONObject("request"), defaultUrl = "\${baseUrl}\${media.id}"),
             title = parseValueSpecs(detailsObj.opt("title")),
@@ -508,29 +659,39 @@ object SourcePackageParser {
                 GenreListConfig(
                     selectors = g.stringList("selectors").ifEmpty { g.stringList("selector") },
                     filter = parseGenreFilter(g.optJSONObject("filter")),
+                    json = g.optJSONObject("json")?.let(::parseValueSpec),
                 )
             },
             cast = detailsObj.optJSONArray("cast")?.let { arr ->
                 (0 until arr.length()).mapNotNull { idx ->
                     val c = arr.optJSONObject(idx) ?: return@mapNotNull null
+                    val selector = c.strOrNull("selector").orEmpty()
+                    val json = c.optJSONObject("json")?.let(::parseValueSpec)
+                    if (selector.isBlank() && json == null) return@mapNotNull null
                     ListSelectorConfig(
-                        selector = c.strOrNull("selector") ?: return@mapNotNull null,
+                        selector = selector,
                         take = if (c.has("take")) c.optInt("take") else null,
                         attr = c.optString("attr", "text"),
+                        json = json,
                     )
                 }
             } ?: emptyList(),
             year = parseValueSpecs(detailsObj.opt("year")),
             rating = detailsObj.optJSONObject("rating")?.let(::parseValueSpec),
-            seasons = detailsObj.optJSONObject("seasons")?.let(::parseSeasons),
+            seasons = if (jsonSeasons == null) seasonsObj?.let(::parseSeasons) else null,
+            jsonSeasons = jsonSeasons,
             poster = detailsObj.optJSONObject("poster")?.let(::parseImagePick),
             posterFallbackValue = detailsObj.optJSONObject("posterFallbackValue")?.let(::parseValueSpec),
             banner = detailsObj.optJSONObject("banner")?.let(::parseImagePick),
             bannerFallbackValue = detailsObj.optJSONObject("bannerFallbackValue")?.let(::parseValueSpec),
             isMovie = detailsObj.optBoolean("isMovie", false),
+            kind = detailsObj.optJSONObject("kind")?.let(::parseValueSpec),
+            embeddedJson = detailsObj.optBoolean("embeddedJson", false),
         )
 
-        val episodes = o.optJSONObject("episodes")?.let { e ->
+        val episodesObj = o.optJSONObject("episodes")
+        val jsonEpisodes = episodesObj?.optJSONObject("json")?.let(::parseJsonEpisodes)
+        val episodes = if (jsonEpisodes == null) episodesObj?.let { e ->
             val req = parseRequest(e.optJSONObject("request"), defaultUrl = "\${baseUrl}\${seasonId}")
             EpisodesConfig(
                 request = req,
@@ -543,11 +704,38 @@ object SourcePackageParser {
                 providers = e.optJSONObject("providers")?.let(::parseValueSpec),
                 titleFallbackPrefix = e.optString("titleFallbackPrefix", "Episode"),
             )
-        }
+        } else null
 
         val serversObj = o.optJSONObject("servers") ?: error("source $id: servers missing")
+        val serversJson = serversObj.optJSONObject("json")?.let { j ->
+            val fieldsObj = j.optJSONObject("fields") ?: error("source $id: servers.json.fields missing")
+            val playUrl = fieldsObj.optJSONObject("playUrl")?.let(::parseValueSpec)
+                ?: error("source $id: servers.json.fields.playUrl missing")
+            val fieldSkip = fieldsObj.opt("skipIf")?.let(::parseJsonSkipList).orEmpty()
+            val arrayPaths = j.stringList("arrayPaths").ifEmpty { listOfNotNull(j.strOrNull("arrayPath")) }
+            require(arrayPaths.isNotEmpty()) { "source $id: servers.json.arrayPath missing" }
+            JsonServersConfig(
+                steps = j.optJSONArray("steps")?.let(::parseSteps).orEmpty().ifEmpty {
+                    error("source $id: servers.json.steps missing")
+                },
+                arrayPaths = arrayPaths,
+                fields = JsonServerFields(
+                    playUrl = playUrl,
+                    provider = fieldsObj.optJSONObject("provider")?.let(::parseValueSpec),
+                    language = fieldsObj.optJSONObject("language")?.let(::parseValueSpec),
+                    quality = fieldsObj.optJSONObject("quality")?.let(::parseValueSpec),
+                    defaultProvider = fieldsObj.optString("defaultProvider", "Hoster"),
+                    defaultLanguage = fieldsObj.optString("defaultLanguage", "Deutsch"),
+                    skipIf = fieldSkip,
+                ),
+            )
+        }
         val servers = ServersConfig(
-            request = parseRequest(serversObj.optJSONObject("request"), defaultUrl = "\${baseUrl}\${pageId}"),
+            request = if (serversJson == null) {
+                parseRequest(serversObj.optJSONObject("request"), defaultUrl = "\${baseUrl}\${pageId}")
+            } else {
+                RequestConfig(url = baseUrl)
+            },
             pageIdMode = serversObj.optString("pageIdMode", "episodeOrMedia"),
             refererMode = serversObj.optString("refererMode", "media"),
             itemSelector = serversObj.strOrNull("itemSelector"),
@@ -568,6 +756,7 @@ object SourcePackageParser {
                     (0 until stage.length()).mapNotNull { i -> stage.optString(i).takeIf { it.isNotBlank() } }
                 }
             } ?: listOf(listOf("playUrl")),
+            json = serversJson,
         )
 
         val resolveObj = o.optJSONObject("resolve") ?: error("source $id: resolve missing")
@@ -603,6 +792,7 @@ object SourcePackageParser {
             genre = genre,
             details = details,
             episodes = episodes,
+            jsonEpisodes = jsonEpisodes,
             servers = servers,
             resolve = resolve,
         )
@@ -624,7 +814,7 @@ object SourcePackageParser {
             return icon.takeIf { isHttpUrl(it) }
         }
         if (icon.contains(':')) return null
-        // Legacy bare icon names (e.g. `provider_logo`) used Android drawable resources.
+        // Bare icon names map to Android drawable resources.
         if (!icon.contains('/') && !icon.contains('.')) {
             return icon.takeIf { it.matches(Regex("[A-Za-z_][A-Za-z0-9_]*")) }
         }
@@ -749,6 +939,7 @@ object SourcePackageParser {
             previousSibling = o.optJSONObject("previousSibling")?.let(::parsePreviousSibling),
             substringAfter = o.strOrNull("substringAfter"),
             trimChars = o.strOrNull("trimChars"),
+            valueMap = parseStringMap(o.optJSONObject("valueMap")),
         )
     }
 
@@ -785,6 +976,7 @@ object SourcePackageParser {
             headers = headers,
             referer = base.strOrNull("referer"),
             client = base.optString("client", "source"),
+            jsonBody = parseStringPairs(base.optJSONObject("jsonBody")),
         )
     }
 
@@ -839,7 +1031,20 @@ object SourcePackageParser {
         imageRole = o.optJSONObject("imageRole")?.let(::parseImageRole),
         fallbackTitleFromId = o.optBoolean("fallbackTitleFromId", true),
         requireTitle = o.optBoolean("requireTitle", false),
+        kind = o.optJSONObject("kind")?.let(::parseValueSpec),
     )
+
+    private fun parseJsonMediaMap(o: JSONObject): JsonMediaMapConfig {
+        val idSpec = o.optJSONObject("id")?.let(::parseValueSpec)
+            ?: error("json map id missing")
+        return JsonMediaMapConfig(
+            id = idSpec,
+            title = parseValueSpecs(o.opt("title")),
+            poster = o.optJSONObject("poster")?.let(::parseValueSpec),
+            banner = o.optJSONObject("banner")?.let(::parseValueSpec),
+            kind = o.optJSONObject("kind")?.let(::parseValueSpec),
+        )
+    }
 
     private fun parseRow(o: JSONObject): RowConfig? {
         val container = o.strOrNull("containerSelector") ?: return null
@@ -927,6 +1132,80 @@ object SourcePackageParser {
         movieLast = o.optBoolean("movieLast", true),
     )
 
+    private fun parseJsonSeasons(o: JSONObject): JsonSeasonsConfig = JsonSeasonsConfig(
+        array = o.optJSONObject("array")?.let(::parseValueSpec)
+            ?: error("seasons.json.array missing"),
+        number = o.optJSONObject("number")?.let(::parseValueSpec)
+            ?: error("seasons.json.number missing"),
+        label = o.optJSONObject("label")?.let(::parseValueSpec),
+        minNumber = o.optInt("minNumber", 1),
+        idTemplate = o.optString("idTemplate", "\${media.id}#\${number}"),
+        labelPrefix = o.optString("labelPrefix", "Staffel"),
+    )
+
+    private fun parseJsonSkipList(value: Any?): List<JsonSkipConfig> = when (value) {
+        is JSONArray -> (0 until value.length()).mapNotNull { idx ->
+            value.optJSONObject(idx)?.let(::parseJsonSkip)
+        }
+
+        is JSONObject -> listOfNotNull(parseJsonSkip(value))
+        else -> emptyList()
+    }
+
+    private fun parseJsonSkip(o: JSONObject): JsonSkipConfig? {
+        val value = o.optJSONObject("value")?.let(::parseValueSpec) ?: return null
+        return JsonSkipConfig(
+            value = value,
+            inValues = o.stringList("in"),
+            contains = o.stringList("contains"),
+        )
+    }
+
+    private fun parseStringMap(o: JSONObject?): Map<String, String> {
+        if (o == null) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        val keys = o.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            out[key] = o.optString(key)
+        }
+        return out
+    }
+
+    private fun parseSteps(arr: JSONArray): List<RequestStep> =
+        (0 until arr.length()).mapNotNull { idx ->
+            val s = arr.optJSONObject(idx) ?: return@mapNotNull null
+            val req = parseRequest(s.optJSONObject("request"), defaultUrl = null)
+            val extract = LinkedHashMap<String, ValueSpec>()
+            s.optJSONObject("extract")?.let { ex ->
+                val keys = ex.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    ex.optJSONObject(key)?.let { spec -> extract[key] = parseValueSpec(spec) }
+                }
+            }
+            RequestStep(
+                request = req,
+                whenTemplate = s.strOrNull("when"),
+                unlessTemplate = s.strOrNull("unless"),
+                embeddedJson = s.optBoolean("embeddedJson", false),
+                extract = extract,
+            )
+        }
+
+    private fun parseJsonEpisodes(o: JSONObject): JsonEpisodesConfig = JsonEpisodesConfig(
+        steps = o.optJSONArray("steps")?.let(::parseSteps).orEmpty()
+            .ifEmpty { error("episodes.json.steps missing") },
+        arrayPath = o.strOrNull("arrayPath") ?: error("episodes.json.arrayPath missing"),
+        number = o.optJSONObject("number")?.let(::parseValueSpec)
+            ?: error("episodes.json.number missing"),
+        title = o.optJSONObject("title")?.let(::parseValueSpec),
+        originalTitle = o.optJSONObject("originalTitle")?.let(::parseValueSpec),
+        idTemplate = o.optString("idTemplate", "\${season.media}#\${season.number}#\${number}"),
+        skipIf = o.opt("skipIf")?.let { v -> parseJsonSkipList(v).firstOrNull() },
+        titleFallbackPrefix = o.optString("titleFallbackPrefix", "Episode"),
+    )
+
     private fun parseServerFields(o: JSONObject): ServerItemFields = ServerItemFields(
         playUrl = o.optJSONObject("playUrl")?.let(::parseValueSpec)
             ?: error("servers fields playUrl missing"),
@@ -967,6 +1246,23 @@ object SourcePackageParser {
                 errorMissingToken = o.optString("errorMissingToken", "Stream-Token fehlt"),
                 errorMissingHoster = o.optString("errorMissingHoster", "Hoster-Adresse fehlt"),
             )
+
+            "hoster" -> {
+                val handlers = ArrayList<HostHandlerConfig>()
+                o.optJSONArray("hostHandlers")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val h = arr.optJSONObject(i) ?: continue
+                        val contains = h.strOrNull("contains") ?: continue
+                        val handler = h.strOrNull("handler") ?: continue
+                        handlers.add(HostHandlerConfig(contains, handler))
+                    }
+                }
+                HosterResolveConfig(
+                    referer = o.strOrNull("referer"),
+                    hostHandlers = handlers,
+                    webFallbackHosts = o.stringList("webFallbackHosts"),
+                )
+            }
 
             "siteGate" -> {
                 val gateObj = o.optJSONObject("gate") ?: error("$sourceId: gate missing")

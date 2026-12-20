@@ -16,6 +16,10 @@ import org.jsoup.nodes.Element
 import java.net.URLDecoder
 import java.util.concurrent.ConcurrentHashMap
 
+private val PLACEHOLDER_REGEX = Regex("\\$\\{([^{}]+)\\}")
+private const val MAX_JSON_CHARS = 4_000_000
+private const val MAX_EMBEDDED_OBJECTS = 4_000
+
 /**
  * Generic, data-driven [Source] implementation. Site-specific metadata, selectors, URL templates,
  * regexes, and resolver steps come from a [SourceDefinition] loaded out of a source repository
@@ -48,6 +52,7 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         val anchor: Element? = null,
         val scope: Element? = null,
         val json: JSONObject? = null,
+        val embedded: List<JSONObject>? = null,
         val html: String? = null,
     )
 
@@ -90,11 +95,11 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
     }
 
     private fun render(template: String?, vars: Map<String, String?>): String? {
-        var out: String = template ?: return null
-        for ((key, value) in vars) {
-            out = out.replace("\${$key}", value ?: "")
+        val raw = template ?: return null
+        return PLACEHOLDER_REGEX.replace(raw) { match ->
+            val key = match.groupValues[1]
+            if (vars.containsKey(key)) vars[key].orEmpty() else match.value
         }
-        return out
     }
 
     private fun baseVars(
@@ -109,11 +114,21 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         val vars = LinkedHashMap<String, String?>()
         vars["baseUrl"] = baseUrl
         vars["origin"] = originOf(baseUrl)
-        if (query != null) vars["query"] = query
+        if (query != null) {
+            vars["query"] = query
+            vars["queryEncoded"] = java.net.URLEncoder.encode(query, "UTF-8").replace("+", "%20")
+        }
         if (seasonId != null) vars["seasonId"] = seasonId
         if (genreId != null) vars["genreId"] = genreId
         if (episodeId != null) vars["episodeId"] = episodeId
         if (pageId != null) vars["pageId"] = pageId
+        val seasonParts = seasonId?.split('#') ?: emptyList()
+        vars["season.media"] = seasonParts.getOrNull(0).orEmpty()
+        vars["season.number"] = seasonParts.getOrNull(1).orEmpty()
+        val episodeParts = episodeId?.split('#') ?: emptyList()
+        vars["episode.media"] = episodeParts.getOrNull(0).orEmpty()
+        vars["episode.season"] = episodeParts.getOrNull(1).orEmpty()
+        vars["episode.number"] = episodeParts.getOrNull(2).orEmpty()
         if (media != null) {
             vars["media.id"] = media.id
             vars["media.title"] = media.title
@@ -143,13 +158,21 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         vars: Map<String, String?>,
         extraQuery: List<Pair<String, String>> = emptyList(),
     ): String {
-        val rawUrl = render(req.url, vars).orEmpty()
+        val rawUrl = render(req.url, vars).orEmpty().trim()
         val query = req.query.map { (k, v) -> k to render(v, vars).orEmpty() } + extraQuery
-        return if (query.isEmpty()) rawUrl else Net.withQuery(rawUrl, query.toMap())
+        val url = if (query.isEmpty()) rawUrl else Net.withQuery(rawUrl, query.toMap())
+        if (!isHttpUrl(url)) throw SourceException(t("stream.invalid_address"))
+        return url
     }
 
-    private fun requestHeaders(req: RequestConfig, vars: Map<String, String?>): Map<String, String> =
-        req.headers.associate { (k, v) -> k to render(v, vars).orEmpty() }
+    private fun requestHeaders(req: RequestConfig, vars: Map<String, String?>): Map<String, String> {
+        val headers = LinkedHashMap<String, String>()
+        for ((rawName, rawValue) in req.headers) {
+            val name = sanitizeHeaderName(rawName) ?: continue
+            headers[name] = sanitizeHeaderValue(render(rawValue, vars).orEmpty())
+        }
+        return headers
+    }
 
     private suspend fun fetchRequest(
         req: RequestConfig,
@@ -276,21 +299,98 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         for (t in spec.transforms) {
             transformed = applyTransform(transformed ?: return null, t) ?: return null
         }
+        if (spec.valueMap.isNotEmpty() && transformed != null) {
+            val mapped = spec.valueMap[transformed]
+                ?: spec.valueMap[transformed.trim()]
+                ?: spec.valueMap[transformed.lowercase()]
+            if (mapped != null) transformed = mapped
+        }
         return transformed?.takeIf { it.isNotBlank() }
     }
 
-    private fun jsonPathValue(obj: JSONObject, path: String): String? {
+    private fun jsonPathAny(obj: Any?, path: String): Any? {
         var current: Any? = obj
         for (part in path.split('.')) {
-            val o = current as? JSONObject ?: return null
-            if (!o.has(part) || o.isNull(part)) return null
-            current = o.opt(part)
+            if (part.isEmpty()) continue
+            current = when (val c = current) {
+                is JSONObject -> if (!c.has(part) || c.isNull(part)) return null else c.opt(part)
+                is org.json.JSONArray -> {
+                    val idx = part.toIntOrNull() ?: return null
+                    if (idx < 0 || idx >= c.length()) return null
+                    c.opt(idx)
+                }
+
+                else -> return null
+            }
         }
-        return when (current) {
-            is String -> current
-            is Number, is Boolean -> current.toString()
-            else -> null
+        return current
+    }
+
+    private fun jsonPathList(root: Any?, path: String): List<Any?> {
+        var currents: List<Any?> = listOf(root)
+        val parts = path.split('.').filter { it.isNotEmpty() }
+        for (part in parts) {
+            val next = ArrayList<Any?>()
+            for (cur in currents) {
+                when {
+                    part == "*" || part == "[]" -> when (cur) {
+                        is org.json.JSONArray -> for (i in 0 until cur.length()) next.add(cur.opt(i))
+                        is JSONObject -> {
+                            val keys = cur.keys()
+                            while (keys.hasNext()) next.add(cur.opt(keys.next()))
+                        }
+                    }
+
+                    cur is JSONObject -> {
+                        if (cur.has(part) && !cur.isNull(part)) next.add(cur.opt(part))
+                    }
+
+                    cur is org.json.JSONArray -> {
+                        val idx = part.toIntOrNull()
+                        if (idx != null && idx >= 0 && idx < cur.length()) next.add(cur.opt(idx))
+                    }
+                }
+            }
+            currents = next
         }
+        return currents.flatMap { v ->
+            if (v is org.json.JSONArray) (0 until v.length()).map { v.opt(it) } else listOf(v)
+        }
+    }
+
+    private fun jsonScalar(value: Any?): String? = when (value) {
+        is String -> value
+        is Number, is Boolean -> value.toString()
+        else -> null
+    }
+
+    private fun jsonSpecValue(spec: ValueSpec, ctx: EvalContext): String? {
+        val path = spec.jsonPath ?: return null
+        val roots = ArrayList<Any?>()
+        ctx.json?.let { roots.add(it) }
+        ctx.embedded?.let { roots.addAll(it) }
+        for (root in roots) {
+            val raw = jsonScalar(jsonPathAny(root, path))
+            if (raw != null) return raw
+        }
+        return null
+    }
+
+    private fun jsonPathObjects(spec: ValueSpec, ctx: EvalContext): List<JSONObject> {
+        val path = spec.jsonPath ?: return emptyList()
+        val roots = ArrayList<Any?>()
+        ctx.json?.let { roots.add(it) }
+        ctx.embedded?.let { roots.addAll(it) }
+        for (root in roots) {
+            val value = jsonPathAny(root, path) ?: continue
+            val list = if (value is org.json.JSONArray) {
+                (0 until value.length()).mapNotNull { value.optJSONObject(it) }
+            } else {
+                listOfNotNull(value as? JSONObject)
+            }
+            if (list.isNotEmpty()) return list
+        }
+        return emptyList()
     }
 
     private fun selectFirst(base: Element?, css: List<String>): Element? {
@@ -329,7 +429,7 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
             return spec.defaultValue
         }
         val raw: String? = when {
-            spec.jsonPath != null && ctx.json != null -> jsonPathValue(ctx.json, spec.jsonPath)
+            spec.jsonPath != null && (ctx.json != null || ctx.embedded != null) -> jsonSpecValue(spec, ctx)
             spec.previousSibling != null -> previousSiblingValue(spec, ctx)
             spec.context == "html" && ctx.html != null -> ctx.html
             else -> {
@@ -362,6 +462,30 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
 
     private fun evalListSpec(spec: ValueSpec, ctx: EvalContext): List<String> {
         if (spec.constant != null) return listOfNotNull(finishSpec(spec, spec.constant))
+        if (spec.jsonPath != null && (ctx.json != null || ctx.embedded != null)) {
+            val roots = ArrayList<Any?>()
+            ctx.json?.let { roots.add(it) }
+            ctx.embedded?.let { roots.addAll(it) }
+            val values = ArrayList<String>()
+            for (root in roots) {
+                val rawValues = jsonPathList(root, spec.jsonPath)
+                for (raw in rawValues) {
+                    val scalar = jsonScalar(raw) ?: continue
+                    val finished = finishSpec(
+                        spec.copy(
+                            jsonPath = null,
+                            constant = null,
+                            defaultValue = null,
+                            fallback = emptyList()
+                        ), scalar
+                    )
+                    if (!finished.isNullOrBlank()) values.add(finished)
+                }
+                if (values.isNotEmpty()) break
+            }
+            val deduped = if (spec.distinct) values.distinct() else values
+            return spec.take?.let { deduped.take(it) } ?: deduped
+        }
         val base = resolveElement(spec.context, ctx) ?: return emptyList()
         val nodes = if (spec.css.isEmpty()) {
             listOf(base)
@@ -446,14 +570,129 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
             map.poster?.let { poster = pickImage(it, ctx) }
             map.banner?.let { banner = pickImage(it, ctx) }
         }
+        val kindRaw = map.kind?.let { evalSpec(it, ctx) }
+        val kind = kindRaw?.let(::parseMediaKind) ?: defaultKind
         return MediaSummary(
             sourceId = id,
-            kind = defaultKind,
+            kind = kind,
             id = mediaId,
             title = title,
             poster = poster,
             banner = banner,
         )
+    }
+
+    private fun parseMediaKind(raw: String): MediaKind? = when (raw.trim().lowercase()) {
+        "series", "serie", "tv", "show" -> MediaKind.SERIES
+        "movie", "film", "filme" -> MediaKind.MOVIE
+        "anime" -> MediaKind.ANIME
+        else -> null
+    }
+
+    private fun normalizeJsonImage(raw: String?): String? {
+        val value = raw?.trim().orEmpty()
+        if (value.isEmpty()) return null
+        val absolute = absoluteUrl(baseUrl, value) ?: value
+        return imagePolicy.upgrade(absolute)
+    }
+
+    private fun parseJsonMedia(o: JSONObject, map: JsonMediaMapConfig): MediaSummary? {
+        val ctx = EvalContext(json = o)
+        val mediaId = evalSpec(map.id, ctx) ?: return null
+        val title = evalSpecs(map.title, ctx)
+            ?: cleanText(mediaId.substringAfterLast('/'))
+            ?: mediaId.substringAfterLast('/')
+        val poster = map.poster?.let { evalSpec(it, ctx) }?.let(::normalizeJsonImage)
+        val banner = map.banner?.let { evalSpec(it, ctx) }?.let(::normalizeJsonImage)
+        val kind = map.kind?.let { evalSpec(it, ctx) }?.let(::parseMediaKind) ?: defaultKind
+        return MediaSummary(id, kind, mediaId, title, poster, banner)
+    }
+
+    private fun findJsonObjectEnd(text: String, start: Int): Int? {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in start until text.length) {
+            if (i - start > MAX_JSON_CHARS) return null
+            val c = text[i]
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    c == '\\' -> escaped = true
+                    c == '"' -> inString = false
+                }
+            } else {
+                when (c) {
+                    '"' -> inString = true
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) return i
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun extractJsonAfterRegex(text: String, pattern: String): JSONObject? {
+        val regex = runCatching { Regex(pattern, RegexOption.DOT_MATCHES_ALL) }.getOrNull() ?: return null
+        val match = regex.find(text) ?: return null
+        val groupStart = if (match.groupValues.size > 1 && match.groupValues[1].isNotEmpty()) {
+            match.groups[1]?.range?.first
+        } else null
+        val searchFrom = groupStart ?: (match.range.last + 1)
+        val start = text.indexOf('{', searchFrom)
+        if (start < 0) return null
+        val end = findJsonObjectEnd(text, start) ?: return null
+        return runCatching { JSONObject(text.substring(start, end + 1)) }.getOrNull()
+    }
+
+    private fun parseJsonRoot(body: String, jsonStartRegex: String?): JSONObject? {
+        val trimmed = body.trimStart()
+        if (trimmed.startsWith("{") && trimmed.length <= MAX_JSON_CHARS) {
+            runCatching { JSONObject(trimmed) }.getOrNull()?.let { return it }
+        }
+        if (jsonStartRegex != null) return extractJsonAfterRegex(body, jsonStartRegex)
+        return null
+    }
+
+    private fun parseEmbeddedJson(html: String): List<JSONObject> {
+        if (html.isBlank() || !html.contains("self.__next_f")) return emptyList()
+        val out = ArrayList<JSONObject>()
+        val scriptRegex = Regex("self\\.__next_f\\.push\\((\\[.*\\])\\)", RegexOption.DOT_MATCHES_ALL)
+        fun visit(value: Any?, depth: Int) {
+            if (depth > 60 || out.size >= MAX_EMBEDDED_OBJECTS) return
+            when (value) {
+                is JSONObject -> {
+                    out.add(value)
+                    val keys = value.keys()
+                    while (keys.hasNext()) visit(value.opt(keys.next()), depth + 1)
+                }
+
+                is org.json.JSONArray -> {
+                    for (i in 0 until value.length()) visit(value.opt(i), depth + 1)
+                }
+            }
+        }
+        for (script in Jsoup.parse(html).select("script")) {
+            val data = script.data()
+            val match = scriptRegex.find(data) ?: continue
+            val flight = runCatching {
+                org.json.JSONArray(match.groupValues[1]).optString(1)
+            }.getOrNull() ?: continue
+            if (flight.length > MAX_JSON_CHARS) continue
+            for (line in flight.lineSequence()) {
+                if (out.size >= MAX_EMBEDDED_OBJECTS) break
+                val value = line.substringAfter(':', "").trim()
+                if (value.startsWith("{")) {
+                    runCatching { visit(JSONObject(value), 0) }
+                } else if (value.startsWith("[")) {
+                    runCatching { visit(org.json.JSONArray(value), 0) }
+                }
+            }
+        }
+        return out
     }
 
     // ------------------------------------------------------------------ home
@@ -568,6 +807,42 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
             }
         }
 
+        if (def.home.jsonRows.isNotEmpty()) {
+            val root = parseJsonRoot(page.html, def.home.jsonStartRegex)
+            for (rowCfg in def.home.jsonRows) {
+                val rowRoot = if (rowCfg.request != null) {
+                    val fetched = fetchRequest(rowCfg.request, vars)
+                    parseJsonRoot(fetched.html, null)
+                } else {
+                    root
+                }
+                if (rowRoot == null) continue
+                val sections: List<JSONObject> = if (rowCfg.arrayPath.isBlank()) {
+                    listOf(rowRoot)
+                } else {
+                    val sectionArray = jsonPathAny(rowRoot, rowCfg.arrayPath) as? org.json.JSONArray ?: continue
+                    (0 until sectionArray.length()).mapNotNull { sectionArray.optJSONObject(it) }
+                }
+                for (section in sections) {
+                    val sectionCtx = EvalContext(json = section)
+                    val title = rowCfg.title?.let { evalSpec(it, sectionCtx) } ?: continue
+                    if (title.isBlank()) continue
+                    if (rows.any { it.title.equals(title, ignoreCase = true) }) continue
+                    val itemsNode: Any? = if (rowCfg.itemsPath.isBlank()) {
+                        section
+                    } else {
+                        jsonPathAny(section, rowCfg.itemsPath)
+                    }
+                    val itemsArray = itemsNode as? org.json.JSONArray ?: continue
+                    var items = (0 until itemsArray.length())
+                        .mapNotNull { i -> itemsArray.optJSONObject(i)?.let { parseJsonMedia(it, rowCfg.map) } }
+                        .distinctBy { it.id }
+                    if (rowCfg.take != null) items = items.take(rowCfg.take)
+                    if (items.isNotEmpty()) rows.add(HomeRow(title, items))
+                }
+            }
+        }
+
         val fallback = def.home.fallbackRow
         val finalRows = if (rows.isEmpty() && fallback != null) {
             val map = fallback.map ?: def.mediaMap
@@ -604,28 +879,14 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
                     headers = headers,
                     httpClient = clientFor(cfg.request.client)
                 )
-                val root = JSONObject(body)
-                val arr = cfg.arrayPath?.split('.')?.let { parts ->
-                    var current: Any? = root
-                    for (p in parts) {
-                        val o = current as? JSONObject ?: return@let null
-                        current = o.opt(p)
-                    }
-                    current as? org.json.JSONArray
-                } ?: root.optJSONArray(cfg.arrayPath ?: "")
+                val root = parseJsonRoot(body, cfg.jsonStartRegex) ?: return SearchSourceResult(emptyList(), false)
+                val arr = cfg.arrayPath?.let { jsonPathAny(root, it) as? org.json.JSONArray }
                 if (arr == null || cfg.jsonMap == null) return SearchSourceResult(emptyList(), false)
                 val map = cfg.jsonMap
                 val out = ArrayList<MediaSummary>()
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
-                    val jctx = EvalContext(json = o)
-                    val mediaId = evalSpec(map.id, jctx) ?: continue
-                    val title = evalSpecs(map.title, jctx)
-                        ?: cleanText(mediaId.substringAfterLast('/'))
-                        ?: mediaId.substringAfterLast('/')
-                    val poster = map.poster?.let { evalSpec(it, jctx) }
-                    val banner = map.banner?.let { evalSpec(it, jctx) }
-                    out.add(MediaSummary(id, defaultKind, mediaId, title, poster, banner))
+                    parseJsonMedia(o, map)?.let { out.add(it) }
                 }
                 SearchSourceResult(out, false)
             }
@@ -734,18 +995,20 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
 
     // ------------------------------------------------------------------ genres
 
-    private fun matchesGenreFilter(el: Element, slug: String, name: String, filter: GenreFilterConfig): Boolean {
-        if (filter.excludeClass.any { el.hasClass(it) }) return false
-        for (cls in filter.excludeAncestorClass) {
-            var p = el.parent()
-            var hit = false
-            while (p != null) {
-                if (p.hasClass(cls)) {
-                    hit = true; break
+    private fun matchesGenreFilter(el: Element?, slug: String, name: String, filter: GenreFilterConfig): Boolean {
+        if (el != null) {
+            if (filter.excludeClass.any { el.hasClass(it) }) return false
+            for (cls in filter.excludeAncestorClass) {
+                var p = el.parent()
+                var hit = false
+                while (p != null) {
+                    if (p.hasClass(cls)) {
+                        hit = true; break
+                    }
+                    p = p.parent()
                 }
-                p = p.parent()
+                if (hit) return false
             }
-            if (hit) return false
         }
         if (filter.idNotBlank && slug.isBlank()) return false
         if (slug in filter.idNotIn) return false
@@ -758,14 +1021,41 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
     override suspend fun genres(): List<GenreRef> = withContext(Work.parseDispatcher) {
         val page = fetchRequest(def.genres.request, baseVars())
         val cfg = def.genres
+        val jsonCfg = cfg.json
+        if (jsonCfg != null) {
+            val root = parseJsonRoot(page.html, cfg.jsonStartRegex) ?: return@withContext emptyList()
+            return@withContext jsonPathList(root, jsonCfg.arrayPath)
+                .filterIsInstance<JSONObject>()
+                .mapNotNull { obj ->
+                    val ctx = EvalContext(json = obj)
+                    val genreId = evalSpec(jsonCfg.id, ctx) ?: return@mapNotNull null
+                    if (jsonCfg.filter.requireIdPrefix != null &&
+                        !genreId.startsWith(jsonCfg.filter.requireIdPrefix)
+                    ) {
+                        return@mapNotNull null
+                    }
+                    val slug = genreId.substringAfterLast('/')
+                    var name = evalSpec(jsonCfg.name, ctx)
+                    if (name.isNullOrBlank() && cfg.nameFallbackFromIdSlug) {
+                        name = slug.replace('-', ' ').replaceFirstChar { it.uppercase() }
+                    }
+                    if (name.isNullOrBlank()) return@mapNotNull null
+                    if (!matchesGenreFilter(null, slug, name, jsonCfg.filter)) return@mapNotNull null
+                    GenreRef(genreId, name)
+                }
+                .distinctBy { it.id }
+                .sortedBy { it.name.lowercase() }
+        }
+        val idSpec = cfg.id ?: return@withContext emptyList()
+        val nameSpec = cfg.name ?: return@withContext emptyList()
         page.doc.select(cfg.itemSelector).mapNotNull { element ->
             val ctx = EvalContext(doc = page.doc, element = element, anchor = element, scope = element)
-            val genreId = evalSpec(cfg.id, ctx) ?: return@mapNotNull null
+            val genreId = evalSpec(idSpec, ctx) ?: return@mapNotNull null
             if (cfg.filter.requireIdPrefix != null && !genreId.startsWith(cfg.filter.requireIdPrefix)) {
                 return@mapNotNull null
             }
             val slug = genreId.substringAfterLast('/')
-            var name = evalSpec(cfg.name, ctx)
+            var name = evalSpec(nameSpec, ctx)
             if (name.isNullOrBlank() && cfg.nameFallbackFromIdSlug) {
                 name = slug.replace('-', ' ').replaceFirstChar { it.uppercase() }
             }
@@ -785,6 +1075,23 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
                 year,
             )
             val fetched = fetchRequest(def.genre.request, baseVars(genreId = id), extraQuery)
+            val jsonCfg = def.genre.json
+            if (jsonCfg != null) {
+                val root = parseJsonRoot(fetched.html, jsonCfg.jsonStartRegex) ?: return@withContext MediaPage(
+                    emptyList(),
+                    currentPage,
+                    false
+                )
+                val items = jsonPathList(root, jsonCfg.arrayPath)
+                    .filterIsInstance<JSONObject>()
+                    .mapNotNull { parseJsonMedia(it, jsonCfg.map) }
+                    .distinctBy { it.id }
+                val hasMore = jsonCfg.hasMorePath?.let { path ->
+                    val raw = jsonScalar(jsonPathAny(root, path))
+                    raw != null && raw.isNotBlank() && raw != "false" && raw != "0" && raw != "null"
+                } ?: false
+                return@withContext MediaPage(items, currentPage, hasMore)
+            }
             val map = def.genre.map ?: def.mediaMap
             val items = fetched.doc.select(def.genre.itemSelector)
                 .mapNotNull { parseMedia(it, map, fetched.doc) }
@@ -838,36 +1145,71 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         }
     }
 
+    private fun parseJsonSeasons(
+        cfg: JsonSeasonsConfig,
+        item: MediaSummary,
+        ctx: EvalContext,
+    ): List<SeasonRef> {
+        val out = ArrayList<SeasonRef>()
+        for (obj in jsonPathObjects(cfg.array, ctx)) {
+            val itemCtx = EvalContext(json = obj)
+            val number = evalSpec(cfg.number, itemCtx)?.toIntOrNull() ?: continue
+            if (number < cfg.minNumber) continue
+            val rawLabel = cfg.label?.let { evalSpec(it, itemCtx) }
+            val label = when {
+                rawLabel.isNullOrBlank() -> "${cfg.labelPrefix} $number"
+                rawLabel.all { it.isDigit() } -> "${cfg.labelPrefix} $rawLabel"
+                else -> rawLabel
+            }
+            val vars = baseVars(media = item)
+            vars["number"] = number.toString()
+            vars["label"] = label
+            val seasonId = render(cfg.idTemplate, vars)?.takeIf { it.isNotBlank() } ?: number.toString()
+            out.add(SeasonRef(number, label, seasonId))
+        }
+        return out.distinctBy { it.id }.sortedBy { it.number }
+    }
+
     override suspend fun details(item: MediaSummary): MediaDetails = withContext(Work.parseDispatcher) {
         val cfg = def.details
         val page = fetchRequest(cfg.request, baseVars(media = item))
         val doc = page.doc
-        val ctx = EvalContext(doc = doc, element = doc, html = page.html)
+        val root = parseJsonRoot(page.html, null)
+        val embedded = if (cfg.embeddedJson) parseEmbeddedJson(page.html) else null
+        val ctx = EvalContext(doc = doc, element = doc, html = page.html, json = root, embedded = embedded)
         val title = evalSpecs(cfg.title, ctx) ?: item.title
         val overview = evalSpecs(cfg.overview, ctx)
 
         val genres = cfg.genres?.let { g ->
-            var result: List<String> = emptyList()
-            for (selector in g.selectors) {
-                val values = doc.select(selector).mapNotNull { a ->
-                    val slug = a.attr("href").substringAfterLast('/').substringBefore('?').trim('/')
-                    val name = cleanText(a.text()) ?: return@mapNotNull null
-                    if (!matchesGenreFilter(a, slug, name, g.filter)) return@mapNotNull null
-                    name
-                }.distinct()
-                if (values.isNotEmpty()) {
-                    result = values
-                    break
+            if (g.json != null) {
+                evalListSpec(g.json, ctx).mapNotNull { cleanText(it) }.distinct()
+            } else {
+                var result: List<String> = emptyList()
+                for (selector in g.selectors) {
+                    val values = doc.select(selector).mapNotNull { a ->
+                        val slug = a.attr("href").substringAfterLast('/').substringBefore('?').trim('/')
+                        val name = cleanText(a.text()) ?: return@mapNotNull null
+                        if (!matchesGenreFilter(a, slug, name, g.filter)) return@mapNotNull null
+                        name
+                    }.distinct()
+                    if (values.isNotEmpty()) {
+                        result = values
+                        break
+                    }
                 }
+                result
             }
-            result
         } ?: emptyList()
 
         var cast: List<String> = emptyList()
         for (chain in cfg.cast) {
-            val values = doc.select(chain.selector).mapNotNull { node ->
-                cleanText(if (chain.attr == "text") node.text() else node.attr(chain.attr))
-            }.distinct()
+            val values = if (chain.json != null) {
+                evalListSpec(chain.json, ctx).mapNotNull { cleanText(it) }.distinct()
+            } else {
+                doc.select(chain.selector).mapNotNull { node ->
+                    cleanText(if (chain.attr == "text") node.text() else node.attr(chain.attr))
+                }.distinct()
+            }
             if (values.isNotEmpty()) {
                 cast = chain.take?.let { values.take(it) } ?: values
                 break
@@ -876,32 +1218,114 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
 
         val year = evalSpecs(cfg.year, ctx)
         val rating = cfg.rating?.let { evalSpec(it, ctx)?.toDoubleOrNull() }
-        val seasons = cfg.seasons?.let { parseSeasons(doc, it) } ?: emptyList()
+        val seasons = cfg.jsonSeasons?.let { parseJsonSeasons(it, item, ctx) }
+            ?: cfg.seasons?.let { parseSeasons(doc, it) }
+            ?: emptyList()
+        val kind = cfg.kind?.let { evalSpec(it, ctx) }?.let(::parseMediaKind) ?: item.kind
         val trailerUrl = extractTrailerUrl(doc)
 
         val poster = cfg.poster?.let { pickImage(it, ctx) }
-            ?: cfg.posterFallbackValue?.let { evalSpec(it, ctx)?.let { url -> imagePolicy.upgrade(url) } }
-            ?: item.poster?.let { imagePolicy.upgrade(it) }
+            ?: cfg.posterFallbackValue?.let { evalSpec(it, ctx)?.let(::normalizeJsonImage) }
+            ?: item.poster?.let(::normalizeJsonImage)
         val banner = cfg.banner?.let { pickImage(it, ctx) }
-            ?: cfg.bannerFallbackValue?.let { evalSpec(it, ctx)?.let { url -> imagePolicy.upgrade(url) } }
-            ?: item.banner?.let { imagePolicy.upgrade(it) }
+            ?: cfg.bannerFallbackValue?.let { evalSpec(it, ctx)?.let(::normalizeJsonImage) }
+            ?: item.banner?.let(::normalizeJsonImage)
 
         MediaDetails(
-            summary = item.copy(title = title, poster = poster, banner = banner),
+            summary = item.copy(title = title, poster = poster, banner = banner, kind = kind),
             overview = overview,
             genres = genres,
             cast = cast,
             year = year,
             rating = rating,
             seasons = seasons,
-            isMovie = cfg.isMovie,
+            isMovie = cfg.isMovie || kind == MediaKind.MOVIE,
             trailerUrl = trailerUrl,
         )
     }
 
+    // ------------------------------------------------------------------ request steps
+
+    private suspend fun fetchStep(req: RequestConfig, vars: Map<String, String?>): Fetched {
+        if (req.method == "POST" && req.jsonBody.isNotEmpty()) {
+            val body = JSONObject()
+            for ((key, template) in req.jsonBody) body.put(key, render(template, vars).orEmpty())
+            val url = requestUrl(req, vars)
+            val resp = Net.postJson(
+                url = url,
+                json = body.toString(),
+                referer = render(req.referer, vars),
+                headers = requestHeaders(req, vars),
+            )
+            val (text, finalUrl, code) = resp.use { r ->
+                Triple(r.body?.string().orEmpty(), r.request.url.toString(), r.code)
+            }
+            val doc = Jsoup.parse(text, finalUrl)
+            return Fetched(doc, text, finalUrl, code)
+        }
+        return fetchRequest(req, vars)
+    }
+
+    private suspend fun runSteps(steps: List<RequestStep>, vars: MutableMap<String, String?>): Fetched? {
+        var last: Fetched? = null
+        for (step in steps) {
+            step.whenTemplate?.let { template ->
+                val value = render(template, vars)?.trim().orEmpty()
+                if (value.isEmpty() || value == "false" || value == "0") continue
+            }
+            step.unlessTemplate?.let { template ->
+                val value = render(template, vars)?.trim().orEmpty()
+                if (value.isNotEmpty() && value != "false" && value != "0") continue
+            }
+            val fetched = fetchStep(step.request, vars)
+            val root = parseJsonRoot(fetched.html, null)
+            val embedded = if (step.embeddedJson) parseEmbeddedJson(fetched.html) else null
+            val ctx = EvalContext(
+                doc = fetched.doc,
+                element = fetched.doc,
+                html = fetched.html,
+                json = root,
+                embedded = embedded,
+            )
+            for ((name, spec) in step.extract) {
+                vars[name] = evalSpec(spec, ctx).orEmpty()
+            }
+            last = fetched
+        }
+        return last
+    }
+
+    private fun matchesSkip(cfg: JsonSkipConfig, ctx: EvalContext): Boolean {
+        val raw = evalSpec(cfg.value, ctx).orEmpty()
+        if (cfg.inValues.any { it == raw }) return true
+        if (cfg.contains.any { raw.contains(it, ignoreCase = true) }) return true
+        return false
+    }
+
     // ------------------------------------------------------------------ episodes
 
+    private suspend fun episodesJson(cfg: JsonEpisodesConfig, seasonId: String): List<EpisodeItem> {
+        val vars = baseVars(seasonId = seasonId)
+        val fetched = runSteps(cfg.steps, vars) ?: return emptyList()
+        val root = parseJsonRoot(fetched.html, null) ?: return emptyList()
+        val out = ArrayList<EpisodeItem>()
+        for (obj in jsonPathList(root, cfg.arrayPath).filterIsInstance<JSONObject>()) {
+            val ctx = EvalContext(json = obj)
+            if (cfg.skipIf != null && matchesSkip(cfg.skipIf, ctx)) continue
+            val number = evalSpec(cfg.number, ctx)?.toIntOrNull() ?: continue
+            val title = cfg.title?.let { evalSpec(it, ctx) }?.takeIf { it.isNotBlank() }
+                ?: "${cfg.titleFallbackPrefix} $number"
+            val original = cfg.originalTitle?.let { evalSpec(it, ctx) }?.takeIf { it != title }
+            val itemVars = HashMap<String, String?>(vars)
+            itemVars["number"] = number.toString()
+            val episodeId = render(cfg.idTemplate, itemVars)?.takeIf { it.isNotBlank() } ?: continue
+            out.add(EpisodeItem(number, title, original, episodeId))
+        }
+        return out.distinctBy { it.id }
+    }
+
     override suspend fun episodes(seasonId: String): List<EpisodeItem> = withContext(Work.parseDispatcher) {
+        def.jsonEpisodes?.let { return@withContext episodesJson(it, seasonId) }
         val cfg = def.episodes ?: return@withContext emptyList()
         val page = fetchRequest(cfg.request, baseVars(seasonId = seasonId))
         val doc = page.doc
@@ -989,6 +1413,40 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
             val cfg = def.servers
             val pageId = if (cfg.pageIdMode == "media") media.id else (episodeId ?: media.id)
             val vars = baseVars(media = media, episodeId = episodeId, pageId = pageId)
+            val jsonCfg = cfg.json
+            if (jsonCfg != null) {
+                val fetched = runSteps(jsonCfg.steps, vars) ?: return@withContext emptyList()
+                val root = parseJsonRoot(fetched.html, null) ?: return@withContext emptyList()
+                val array = jsonCfg.arrayPaths.asSequence()
+                    .mapNotNull { jsonPathAny(root, it) as? org.json.JSONArray }
+                    .firstOrNull() ?: return@withContext emptyList()
+                val out = ArrayList<StreamServer>()
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val ctx = EvalContext(json = obj)
+                    if (jsonCfg.fields.skipIf.any { matchesSkip(it, ctx) }) continue
+                    val playUrl = evalSpec(jsonCfg.fields.playUrl, ctx)?.trim().orEmpty()
+                    if (playUrl.isBlank()) continue
+                    val provider = jsonCfg.fields.provider?.let { evalSpec(it, ctx) }
+                        ?.takeIf { it.isNotBlank() } ?: jsonCfg.fields.defaultProvider
+                    val rawLanguage = jsonCfg.fields.language?.let { evalSpec(it, ctx) }
+                        ?.takeIf { it.isNotBlank() } ?: jsonCfg.fields.defaultLanguage
+                    val quality = jsonCfg.fields.quality?.let { evalSpec(it, ctx) }
+                        ?.takeIf { it.isNotBlank() }
+                    out.add(
+                        StreamServer(
+                            provider = provider,
+                            language = rawLanguage,
+                            languageKind = classifyLanguage(rawLanguage),
+                            languageLabel = normalizeLanguageLabel(rawLanguage),
+                            playUrl = playUrl,
+                            refererPath = if (cfg.refererMode == "media") media.id else pageId,
+                            quality = quality,
+                        )
+                    )
+                }
+                return@withContext dedupeServers(out, cfg.dedupeStages)
+            }
             val page = fetchRequest(cfg.request, vars)
             val doc = page.doc
             val out = ArrayList<StreamServer>()
@@ -1126,11 +1584,36 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         return Hosts.resolve(hoster, referer = pageUrl, provider = server.provider)
     }
 
+    private suspend fun resolveHoster(
+        media: MediaSummary,
+        server: StreamServer,
+        cfg: HosterResolveConfig,
+    ): ResolvedStream {
+        val vars = baseVars(media = media, server = server)
+        val referer = render(cfg.referer, vars)?.takeIf { it.isNotBlank() }
+        val url = absoluteUrl(baseUrl, server.playUrl) ?: server.playUrl
+        try {
+            return Hosts.resolve(
+                url,
+                referer = referer,
+                provider = server.provider,
+                hostHandlers = cfg.hostHandlers,
+            )
+        } catch (e: SourceException) {
+            val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull().orEmpty()
+            if (host.isNotBlank() && cfg.webFallbackHosts.any { host.contains(it, ignoreCase = true) }) {
+                throw CaptchaRequiredException(url, referer, server.provider)
+            }
+            throw e
+        }
+    }
+
     override suspend fun resolveServer(media: MediaSummary, server: StreamServer): ResolvedStream =
         withContext(Work.parseDispatcher) {
             when (val cfg = def.resolve) {
                 is SiteGateResolveConfig -> resolveSiteGate(media, server, cfg)
                 is TokenExchangeResolveConfig -> resolveTokenExchange(media, server, cfg)
+                is HosterResolveConfig -> resolveHoster(media, server, cfg)
             }
         }
 }

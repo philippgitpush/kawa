@@ -25,7 +25,7 @@ object ServerCache {
             entries[key]?.let { (at, list) ->
                 // Monotonic clock: a wrong TV box clock (common before NTP sync) must not expire
                 // or pin in-memory entries.
-                if (SystemClock.elapsedRealtime() - at <= TTL_MS) return list
+                if (SystemClock.elapsedRealtime() - at <= TTL_MS) return rankServers(list)
             }
         }
         val list = source.servers(media, episodeId)
@@ -43,7 +43,7 @@ object ServerCache {
             }
             if (entries.size > MAX_ENTRIES) entries.clear()
         }
-        return list
+        return rankServers(list)
     }
 
     fun clear() {

@@ -56,6 +56,27 @@ internal class KeyLocks(private val maxEntries: Int = 64) {
     }
 }
 
+internal fun sanitizeHeaderName(name: String): String? {
+    val trimmed = name.trim()
+    if (trimmed.isEmpty()) return null
+    for (c in trimmed) {
+        if (c <= ' ' || c == ':' || c.code >= 127) return null
+    }
+    return trimmed
+}
+
+internal fun sanitizeHeaderValue(value: String): String {
+    val sb = StringBuilder(value.length)
+    for (c in value) {
+        if (c == '\r' || c == '\n' || c == '\u0000') continue
+        if (c == '\t' || c >= ' ') sb.append(c)
+    }
+    return sb.toString()
+}
+
+internal fun sanitizeReferer(referer: String?): String? =
+    referer?.let(::sanitizeHeaderValue)?.trim()?.takeIf { it.isNotEmpty() }
+
 object Net {
     const val UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -157,6 +178,23 @@ object Net {
     private fun baseClientBuilder(): OkHttpClient.Builder = OkHttpClient.Builder()
         .dns(DnsSettings.dns)
         .addInterceptor(RequestStatsInterceptor())
+        // OkHttp 4.12 hangs when a server answers an HTTP/2 conditional request with
+        // `103 Early Hints` followed by `304 Not Modified` (seen on Cloudflare-fronted sites).
+        // Dropping the conditional headers makes the server return a full 200 instead.
+        .addNetworkInterceptor { chain ->
+            val request = chain.request()
+            val response = if (
+                request.header("If-Modified-Since") != null || request.header("If-None-Match") != null
+            ) {
+                request.newBuilder()
+                    .removeHeader("If-Modified-Since")
+                    .removeHeader("If-None-Match")
+                    .build()
+            } else {
+                request
+            }
+            chain.proceed(response)
+        }
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(25, TimeUnit.SECONDS)
@@ -190,9 +228,9 @@ object Net {
         get() = ensureBuilt()
 
     /**
-     * Client for third-party stream hosts and media CDNs. Their rotating domains regularly use
-     * brand-new certificates (and TV boxes often have a wrong clock), so a relaxed trust manager
-     * avoids breaking playback. The three source sites keep strict TLS validation.
+     * Client for third-party media hosts and CDNs. Their rotating domains regularly use
+     * new certificates (and TV boxes can have a wrong clock), so a relaxed trust manager
+     * avoids breaking playback. Source and metadata requests keep strict TLS validation.
      */
     private fun relaxedBuilder(): OkHttpClient.Builder {
         val trustAll = object : X509TrustManager {
@@ -230,8 +268,12 @@ object Net {
             .header("User-Agent", UA)
             .header("Accept-Language", "de-DE,de;q=0.9,en;q=0.6")
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-        if (!referer.isNullOrBlank()) b.header("Referer", referer)
-        for ((k, v) in headers) b.header(k, v)
+        val safeReferer = sanitizeReferer(referer)
+        if (safeReferer != null) b.header("Referer", safeReferer)
+        for ((k, v) in headers) {
+            val name = sanitizeHeaderName(k) ?: continue
+            b.header(name, sanitizeHeaderValue(v))
+        }
         return b.build()
     }
 
@@ -412,8 +454,8 @@ object Net {
             .header("User-Agent", UA)
             .header("Accept-Language", "de-DE,de;q=0.9,en;q=0.6")
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            .apply { if (!referer.isNullOrBlank()) header("Referer", referer) }
-            .apply { for ((k, v) in headers) header(k, v) }
+            .apply { sanitizeReferer(referer)?.let { header("Referer", it) } }
+            .apply { for ((k, v) in headers) sanitizeHeaderName(k)?.let { header(it, sanitizeHeaderValue(v)) } }
             .post(form.build())
             .build()
         withTlsFallback(client) { c -> c.newCall(req).awaitResponse() }
@@ -431,8 +473,8 @@ object Net {
             .header("User-Agent", UA)
             .header("Accept", "application/json, text/plain, */*")
             .header("Accept-Language", "de-DE,de;q=0.9,en;q=0.6")
-            .apply { if (!referer.isNullOrBlank()) header("Referer", referer) }
-            .apply { for ((k, v) in headers) header(k, v) }
+            .apply { sanitizeReferer(referer)?.let { header("Referer", it) } }
+            .apply { for ((k, v) in headers) sanitizeHeaderName(k)?.let { header(it, sanitizeHeaderValue(v)) } }
             .post(body)
             .build()
         withTlsFallback(client) { c -> c.newCall(req).awaitResponse() }
@@ -447,8 +489,8 @@ object Net {
             .url(url)
             .header("User-Agent", UA)
             .header("Accept", "application/json, text/plain, */*")
-            .apply { if (!referer.isNullOrBlank()) header("Referer", referer) }
-            .apply { for ((k, v) in headers) header(k, v) }
+            .apply { sanitizeReferer(referer)?.let { header("Referer", it) } }
+            .apply { for ((k, v) in headers) sanitizeHeaderName(k)?.let { header(it, sanitizeHeaderValue(v)) } }
             .post(ByteArray(0).toRequestBody(null))
             .build()
         withTlsFallback(client) { c -> c.newCall(req).awaitResponse() }

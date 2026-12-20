@@ -11,6 +11,13 @@ internal fun isHttpUrl(url: String?): Boolean {
     return (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()
 }
 
+/** True for an http(s) URL whose host does not point at a local/private network address. */
+internal fun isRemoteHttpUrl(url: String?): Boolean {
+    if (!isHttpUrl(url)) return false
+    val host = runCatching { URI(url!!.trim()).host }.getOrNull().orEmpty()
+    return host.isNotBlank() && !isLocalHost(host)
+}
+
 /** WebView targets: http(s), plus about:blank for the debug preview. */
 internal fun isSafeWebUrl(url: String?): Boolean {
     val value = url?.trim().orEmpty()
@@ -25,26 +32,39 @@ internal fun isLocalHost(host: String?): Boolean {
         h.endsWith(".internal") || h == "localhost.localdomain"
     ) return true
     if (h.all { it in '0'..'9' } || h.startsWith("0x")) return true
-    val v4 = parseIpv4(h)
-    if (v4 != null) {
-        val (a, b) = v4
-        return a == 0 || a == 10 || a == 127 || a >= 224 ||
-            (a == 100 && b in 64..127) ||
-            (a == 169 && b == 254) ||
-            (a == 172 && b in 16..31) ||
-            (a == 192 && b == 168) ||
-            (a == 198 && (b == 18 || b == 19))
+    if (h.contains('.')) {
+        val parts = h.split('.')
+        val numeric = parts.size in 1..4 && parts.all { part ->
+            part.isNotEmpty() && (part.all { it in '0'..'9' } ||
+                    (part.startsWith("0x") && part.length > 2 && part.drop(2).all {
+                        it in '0'..'9' || it.lowercaseChar() in 'a'..'f'
+                    }))
+        }
+        if (numeric) {
+            val v4 = parseIpv4(h) ?: return true
+            return isPrivateIpv4(v4.first, v4.second)
+        }
     }
     if (h.contains(':')) {
         if (h == "::" || h == "::1") return true
         if (h.startsWith("fc") || h.startsWith("fd")) return true
-        if (h.startsWith("fe8") || h.startsWith("fe9") || h.startsWith("fea") || h.startsWith("feb")) return true
+        if (h.startsWith("fe8") || h.startsWith("fe9") || h.startsWith("fea") || h.startsWith("feb") ||
+            h.startsWith("fec") || h.startsWith("fed") || h.startsWith("fee") || h.startsWith("fef")
+        ) return true
         if (h.startsWith("ff")) return true
         val mapped = h.removePrefix("::ffff:")
         if (mapped != h) return isLocalHost(mapped)
     }
     return false
 }
+
+private fun isPrivateIpv4(a: Int, b: Int): Boolean =
+    a == 0 || a == 10 || a == 127 || a >= 224 ||
+            (a == 100 && b in 64..127) ||
+            (a == 169 && b == 254) ||
+            (a == 172 && b in 16..31) ||
+            (a == 192 && b == 168) ||
+            (a == 198 && (b == 18 || b == 19))
 
 private fun parseIpv4(host: String): Pair<Int, Int>? {
     val parts = host.split('.')

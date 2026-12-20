@@ -52,9 +52,9 @@ object SkipIntroPrefs {
 }
 
 /**
- * Community skip timestamps, matching Streamflix's sources:
- * AniSkip for anime (via AniList's MyAnimeList id) and TheIntroDB for series/movies
- * (resolved through TVMaze or Cinemeta's IMDb id since sources don't expose TMDB ids).
+ * Community skip timestamps from AniSkip for anime (via AniList's MyAnimeList id) and
+ * TheIntroDB for series/movies (resolved through TVMaze or Cinemeta's IMDb id since sources
+ * don't expose TMDB ids).
  */
 object SkipTimes {
     private const val CACHE_TTL_MS = 6L * 60 * 60 * 1000
