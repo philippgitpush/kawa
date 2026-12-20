@@ -920,7 +920,9 @@ fun SettingsScreen(
                             SettingsTab.SOURCES -> LazyVerticalGrid(
                                 columns = GridCells.Fixed(2),
                                 state = sourceListState,
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .then(rememberSoftEdgeFade(sourceListState, top = 20.dp, bottom = 36.dp)),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 contentPadding = PaddingValues(bottom = 12.dp),
