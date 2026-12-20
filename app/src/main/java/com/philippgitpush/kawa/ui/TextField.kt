@@ -130,6 +130,7 @@ fun TvTextField(
             val wasFocused = focusedState.value
             if (focused != wasFocused) {
                 focusedState.value = focused
+                if (focused) UiSounds.focus()
                 if (!focused) finishEditing()
             }
             currentOnFocused.value?.invoke(focused)

@@ -1,5 +1,11 @@
 package com.philippgitpush.kawa.ui
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
+import android.os.PowerManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
@@ -29,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
@@ -37,7 +44,10 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.State
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +69,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -66,11 +77,17 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
+import org.json.JSONArray
+import org.json.JSONObject
 import com.philippgitpush.kawa.data.EpisodeItem
 import com.philippgitpush.kawa.data.GenreRef
 import com.philippgitpush.kawa.data.HomeFeed
 import com.philippgitpush.kawa.data.MediaDetails
+import com.philippgitpush.kawa.data.MediaKind
 import com.philippgitpush.kawa.data.MediaPage
 import com.philippgitpush.kawa.data.MediaSummary
 import com.philippgitpush.kawa.data.DebugEntry
@@ -82,12 +99,14 @@ import com.philippgitpush.kawa.data.t
 
 enum class Tab(val title: String) {
     HOME("Startseite"),
+    FAVORITES("Favoriten"),
     SEARCH("Suche"),
     SETTINGS("Einstellungen");
 
     val displayTitle: String
         get() = when (this) {
             HOME -> t("nav.home")
+            FAVORITES -> t("nav.favorites")
             SEARCH -> t("nav.search")
             SETTINGS -> t("nav.settings")
         }
@@ -131,7 +150,7 @@ class SearchMemory {
     var focusKey: String? = null
     var lastRequestKey: String? = null
     val genreGrid = GridFocusController(LazyGridState(), columns = 3)
-    val resultGrid = GridFocusController(LazyGridState(), columns = 3)
+    val resultGrid = GridFocusController(LazyGridState(), columns = SearchResultColumns)
 }
 
 object UiCache {
@@ -150,6 +169,7 @@ object UiCache {
     /** Last focused item index per home row, keyed by "sourceId|rowKey". */
     val homeRowFocus = HashMap<String, Int>()
     val searchMemories = HashMap<String, SearchMemory>()
+    val favoritesMemories = HashMap<Long, FavoritesMemory>()
 
     fun clear() {
         feeds.clear()
@@ -161,10 +181,73 @@ object UiCache {
     }
 }
 
+private fun encodeRouteStack(stack: List<Route>): String {
+    val arr = JSONArray()
+    for (route in stack) {
+        if (route !is Route.Detail) continue
+        val item = route.item
+        arr.put(JSONObject().apply {
+            put("type", "detail")
+            put("sourceId", item.sourceId)
+            put("kind", item.kind.name)
+            put("id", item.id)
+            put("title", item.title)
+            put("poster", item.poster ?: "")
+            put("banner", item.banner ?: "")
+            put("stage", route.stage.name)
+        })
+    }
+    return arr.toString()
+}
+
+private fun decodeRouteStack(raw: String): List<Route> {
+    val out = ArrayList<Route>()
+    runCatching {
+        val arr = JSONArray(raw)
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.optString("type") != "detail") continue
+            val item = MediaSummary(
+                sourceId = o.optString("sourceId"),
+                kind = runCatching { MediaKind.valueOf(o.optString("kind")) }.getOrDefault(MediaKind.SERIES),
+                id = o.optString("id"),
+                title = o.optString("title"),
+                poster = o.optString("poster").takeIf { it.isNotBlank() },
+                banner = o.optString("banner").takeIf { it.isNotBlank() },
+            )
+            val stage = runCatching { DetailStage.valueOf(o.optString("stage")) }
+                .getOrDefault(DetailStage.OVERVIEW)
+            out.add(Route.Detail(item, stage))
+        }
+    }
+    return out
+}
+
+private val TabSaver = Saver<Tab, String>(
+    save = { it.name },
+    restore = { runCatching { Tab.valueOf(it) }.getOrDefault(Tab.HOME) },
+)
+
+private val RouteStackSaver = Saver<SnapshotStateList<Route>, String>(
+    save = { encodeRouteStack(it) },
+    restore = { raw -> mutableStateListOf<Route>().apply { addAll(decodeRouteStack(raw)) } },
+)
+
+private fun resetProfileNavigationState() {
+    resetHomeFocusMemory()
+    resetSearchNavigationMemory()
+    resetDetailMemory()
+    resetSettingsNavigationMemory()
+    UiCache.favoritesMemories.clear()
+}
+
 @Composable
 fun KawaRoot() {
     StoreGate {
-        KawaRootContent()
+        Box(Modifier.fillMaxSize()) {
+            KawaRootContent()
+            AppToastHost()
+        }
     }
 }
 
@@ -173,9 +256,10 @@ private fun KawaRootContent() {
     var profiles by remember { mutableStateOf(Store.profiles()) }
     var profileRevision by remember { mutableStateOf(0) }
     var activeProfileId by remember { mutableStateOf(Store.activeProfileId) }
-    var pickingProfile by remember { mutableStateOf(true) }
-    var hasEntered by remember { mutableStateOf(false) }
-    var tab by remember { mutableStateOf(Tab.HOME) }
+    var pickingProfile by rememberSaveable { mutableStateOf(true) }
+    var profilePickerLocked by rememberSaveable { mutableStateOf(false) }
+    var hasEntered by rememberSaveable { mutableStateOf(false) }
+    var tab by rememberSaveable(stateSaver = TabSaver) { mutableStateOf(Tab.HOME) }
     var activeSourceId by remember { mutableStateOf(Store.activeSourceId) }
     var sourcePickerOpen by remember { mutableStateOf(false) }
     var settingsRequestedTab by remember { mutableStateOf<SettingsTab?>(null) }
@@ -191,8 +275,68 @@ private fun KawaRootContent() {
             if (effectiveSourceId.isNotEmpty()) Store.activeSourceId = effectiveSourceId
         }
     }
-    val stack = remember { mutableStateListOf<Route>() }
+    val stack = rememberSaveable(saver = RouteStackSaver) { mutableStateListOf<Route>() }
     var directCaptcha by remember { mutableStateOf(DebugEntry.openCaptchaPreview) }
+    val appContext = LocalContext.current.applicationContext
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(appContext, lifecycleOwner) {
+        val prefs = appContext.getSharedPreferences("kawa", Context.MODE_PRIVATE)
+        val sleepKey = "profile_picker_after_sleep"
+        val power = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        fun markAsleep() {
+            runCatching { prefs.edit().putBoolean(sleepKey, true).apply() }
+        }
+
+        fun showPickerAfterSleep() {
+            val pending = runCatching { prefs.getBoolean(sleepKey, false) }.getOrDefault(false)
+            if (!pending || power?.isInteractive == false) return
+            runCatching { prefs.edit().putBoolean(sleepKey, false).apply() }
+            if (hasEntered) {
+                pickingProfile = true
+                profilePickerLocked = true
+            }
+        }
+
+        if (runCatching { prefs.getBoolean(sleepKey, false) }.getOrDefault(false)) {
+            showPickerAfterSleep()
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF,
+                    "android.intent.action.DREAMING_STARTED" -> markAsleep()
+
+                    Intent.ACTION_SCREEN_ON,
+                    "android.intent.action.DREAMING_STOPPED" -> showPickerAfterSleep()
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction("android.intent.action.DREAMING_STARTED")
+            addAction("android.intent.action.DREAMING_STOPPED")
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 33) {
+                appContext.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                appContext.registerReceiver(receiver, filter)
+            }
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> if (power?.isInteractive == false) markAsleep()
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> showPickerAfterSleep()
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            runCatching { appContext.unregisterReceiver(receiver) }
+        }
+    }
     val pendingRepoUrl = RepoUnlockRequest.pendingUrl
     LaunchedEffect(pendingRepoUrl) {
         if (pendingRepoUrl != null) {
@@ -224,7 +368,12 @@ private fun KawaRootContent() {
             sourcePickerOpen = false
         }
     }
-    val onProfileClick: () -> Unit = remember { { pickingProfile = true } }
+    val onProfileClick: () -> Unit = remember {
+        {
+            profilePickerLocked = false
+            pickingProfile = true
+        }
+    }
     val onProfileChanged: () -> Unit = remember {
         {
             profiles = Store.profiles()
@@ -233,10 +382,12 @@ private fun KawaRootContent() {
     }
     val onProfileRemoved: () -> Unit = remember {
         {
+            resetProfileNavigationState()
             profiles = Store.profiles()
             activeProfileId = Store.activeProfileId
             stack.clear()
             tab = Tab.HOME
+            profilePickerLocked = false
             pickingProfile = true
         }
     }
@@ -260,16 +411,21 @@ private fun KawaRootContent() {
     }
 
     fun enterProfile(profile: Profile) {
-        if (profile.id != activeProfileId) Store.switchProfile(profile.id)
+        if (profile.id != activeProfileId) {
+            resetProfileNavigationState()
+            Store.switchProfile(profile.id)
+        }
         activeProfileId = profile.id
         profiles = Store.profiles()
         stack.clear()
         tab = Tab.HOME
         hasEntered = true
+        profilePickerLocked = false
         pickingProfile = false
     }
 
-    BackHandler(enabled = pickingProfile && hasEntered) {
+    BackHandler(enabled = pickingProfile && profilePickerLocked) {}
+    BackHandler(enabled = pickingProfile && hasEntered && !profilePickerLocked) {
         pickingProfile = false
     }
     BackHandler(enabled = !pickingProfile && stack.isNotEmpty()) {
@@ -294,7 +450,7 @@ private fun KawaRootContent() {
                 profiles = Store.profiles()
                 enterProfile(p)
             },
-            onBack = if (hasEntered) ({ pickingProfile = false }) else null,
+            onBack = if (hasEntered && !profilePickerLocked) ({ pickingProfile = false }) else null,
         )
         return
     }
@@ -403,14 +559,16 @@ private fun KawaScaffold(
             label = "navRailWidth",
         )
         val homeTabFocus = remember { FocusRequester() }
+        val favoritesTabFocus = remember { FocusRequester() }
         val searchTabFocus = remember { FocusRequester() }
         val settingsTabFocus = remember { FocusRequester() }
         val currentTab = rememberUpdatedState(tab)
         val contentFocusReturn = remember { ContentFocusReturn() }
-        val focusActiveTab: () -> Unit = remember(homeTabFocus, searchTabFocus, settingsTabFocus) {
+        val focusActiveTab: () -> Unit = remember(homeTabFocus, favoritesTabFocus, searchTabFocus, settingsTabFocus) {
             {
                 val req = when (currentTab.value) {
                     Tab.HOME -> homeTabFocus
+                    Tab.FAVORITES -> favoritesTabFocus
                     Tab.SEARCH -> searchTabFocus
                     Tab.SETTINGS -> settingsTabFocus
                 }
@@ -448,6 +606,11 @@ private fun KawaScaffold(
                         )
                     }
 
+                    Tab.FAVORITES -> FavoritesScreen(
+                        onOpenDetail = onOpenDetail,
+                        onOpenSourcesSettings = onOpenSourcesSettings,
+                    )
+
                     Tab.SEARCH -> key(activeSourceId) {
                         SearchScreen(
                             sourceId = activeSourceId,
@@ -474,6 +637,7 @@ private fun KawaScaffold(
             expanded = navExpanded,
             width = railWidth,
             homeTabFocus = homeTabFocus,
+            favoritesTabFocus = favoritesTabFocus,
             searchTabFocus = searchTabFocus,
             settingsTabFocus = settingsTabFocus,
             onExpandedChange = onExpandedChange,
@@ -496,6 +660,7 @@ private fun NavRail(
     expanded: Boolean,
     width: State<Dp>,
     homeTabFocus: FocusRequester,
+    favoritesTabFocus: FocusRequester,
     searchTabFocus: FocusRequester,
     settingsTabFocus: FocusRequester,
     onExpandedChange: (Boolean) -> Unit,
@@ -555,6 +720,7 @@ private fun NavRail(
             labelAlpha = labelAlpha,
             railWidth = width,
             homeTabFocus = homeTabFocus,
+            favoritesTabFocus = favoritesTabFocus,
             searchTabFocus = searchTabFocus,
             settingsTabFocus = settingsTabFocus,
             onTab = onTab,
@@ -572,6 +738,7 @@ private fun NavRailContent(
     labelAlpha: State<Float>,
     railWidth: State<Dp>,
     homeTabFocus: FocusRequester,
+    favoritesTabFocus: FocusRequester,
     searchTabFocus: FocusRequester,
     settingsTabFocus: FocusRequester,
     onTab: (Tab) -> Unit,
@@ -589,22 +756,24 @@ private fun NavRailContent(
         runCatching { req.requestFocus() }.getOrDefault(false)
 
     fun handleNavKey(item: Int, key: Key): Boolean {
-        // 0 profile, 1 home, 2 search, 3 settings, 4 source.
+        // 0 profile, 1 home, 2 favorites, 3 search, 4 settings, 5 source.
         // Walk the rail strictly in visual order; stop at both ends.
         val target = when (key) {
             Key.DirectionUp -> when (item) {
                 0 -> null
                 1 -> profileFocus
                 2 -> homeTabFocus
-                3 -> searchTabFocus
+                3 -> favoritesTabFocus
+                4 -> searchTabFocus
                 else -> settingsTabFocus
             }
 
             Key.DirectionDown -> when (item) {
                 0 -> homeTabFocus
-                1 -> searchTabFocus
-                2 -> settingsTabFocus
-                3 -> if (sourceAvailable) sourceFocus else null
+                1 -> favoritesTabFocus
+                2 -> searchTabFocus
+                3 -> settingsTabFocus
+                4 -> if (sourceAvailable) sourceFocus else null
                 else -> null
             }
 
@@ -649,6 +818,16 @@ private fun NavRailContent(
                     .directionKeyHandler { key -> handleNavKey(2, key) }
             ) {
                 NavItem(
+                    KawaIcons.Heart, t("nav.favorites"), activeTab == Tab.FAVORITES, labelAlpha, railWidth,
+                    focusRequester = favoritesTabFocus,
+                ) { onTab(Tab.FAVORITES) }
+            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .directionKeyHandler { key -> handleNavKey(3, key) }
+            ) {
+                NavItem(
                     KawaIcons.Search, t("nav.search"), activeTab == Tab.SEARCH, labelAlpha, railWidth,
                     focusRequester = searchTabFocus,
                 ) { onTab(Tab.SEARCH) }
@@ -656,7 +835,7 @@ private fun NavRailContent(
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .directionKeyHandler { key -> handleNavKey(3, key) }
+                    .directionKeyHandler { key -> handleNavKey(4, key) }
             ) {
                 NavItem(
                     KawaIcons.Settings, t("nav.settings"), activeTab == Tab.SETTINGS, labelAlpha, railWidth,
@@ -669,7 +848,7 @@ private fun NavRailContent(
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .directionKeyHandler { key -> handleNavKey(4, key) }
+                    .directionKeyHandler { key -> handleNavKey(5, key) }
             ) {
                 SourceBadge(
                     sourceId = activeSource.id,

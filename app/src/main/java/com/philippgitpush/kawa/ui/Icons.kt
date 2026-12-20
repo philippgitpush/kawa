@@ -74,6 +74,19 @@ object KawaIcons {
             ),
         )
     }
+    val Heart: ImageVector by lazy {
+        tabler(
+            "Heart",
+            listOf("M19.5 12.572l-7.5 7.428l-7.5 -7.428a5 5 0 1 1 7.5 -6.566a5 5 0 1 1 7.5 6.572"),
+        )
+    }
+    val HeartFilled: ImageVector by lazy {
+        tabler(
+            "HeartFilled",
+            listOf("M19.5 12.572l-7.5 7.428l-7.5 -7.428a5 5 0 1 1 7.5 -6.566a5 5 0 1 1 7.5 6.572"),
+            filled = true,
+        )
+    }
     val Settings: ImageVector by lazy {
         tabler(
             "Settings",
@@ -247,7 +260,7 @@ object KawaIcons {
     }
 }
 
-private fun tabler(name: String, paths: List<String>): ImageVector {
+private fun tabler(name: String, paths: List<String>, filled: Boolean = false): ImageVector {
     val builder = ImageVector.Builder(
         name = name,
         defaultWidth = 24.dp,
@@ -258,9 +271,9 @@ private fun tabler(name: String, paths: List<String>): ImageVector {
     for (path in paths) {
         builder.addPath(
             pathData = PathParser().parsePathString(path).toNodes(),
-            fill = null,
-            stroke = SolidColor(Color.Black),
-            strokeLineWidth = 1.75f,
+            fill = if (filled) SolidColor(Color.Black) else null,
+            stroke = if (filled) null else SolidColor(Color.Black),
+            strokeLineWidth = if (filled) 0f else 1.75f,
             strokeLineCap = StrokeCap.Round,
             strokeLineJoin = StrokeJoin.Round,
         )

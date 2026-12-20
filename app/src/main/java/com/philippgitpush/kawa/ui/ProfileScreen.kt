@@ -360,11 +360,18 @@ private fun EditorMainScreen(
                         modifier = Modifier.fillMaxWidth(),
                         onFocused = { focused -> if (focused) onFocusTarget(0) },
                         onDirectionKey = { direction ->
-                            if (direction == androidx.compose.ui.focus.FocusDirection.Left) {
-                                navFocus()
-                                true
-                            } else {
-                                false
+                            when (direction) {
+                                androidx.compose.ui.focus.FocusDirection.Left -> {
+                                    navFocus()
+                                    true
+                                }
+
+                                androidx.compose.ui.focus.FocusDirection.Down -> {
+                                    avatarRowFocus.requestFocus()
+                                    true
+                                }
+
+                                else -> false
                             }
                         },
                     )
@@ -374,6 +381,7 @@ private fun EditorMainScreen(
                         height = if (compact) 72.dp else 84.dp,
                         focusRequester = avatarRowFocus,
                         onUp = { nameFocus.requestFocus() },
+                        onDown = { backgroundRowFocus.requestFocus() },
                         onFocus = { onFocusTarget(1) },
                         onClick = onOpenAvatar,
                     ) {
@@ -390,6 +398,7 @@ private fun EditorMainScreen(
                         height = if (compact) 72.dp else 84.dp,
                         focusRequester = backgroundRowFocus,
                         onUp = { avatarRowFocus.requestFocus() },
+                        onDown = { saveFocus.requestFocus() },
                         onFocus = { onFocusTarget(2) },
                         onClick = onOpenBackground,
                     ) {
@@ -409,11 +418,19 @@ private fun EditorMainScreen(
                         text = saveLabel,
                         onClick = onSubmit,
                         modifier = Modifier.directionKeyHandler { key ->
-                            if (key == Key.DirectionLeft) {
-                                navFocus()
-                                true
-                            } else {
-                                false
+                            when (key) {
+                                Key.DirectionLeft -> {
+                                    navFocus()
+                                    true
+                                }
+
+                                Key.DirectionUp -> {
+                                    backgroundRowFocus.requestFocus()
+                                    true
+                                }
+
+                                Key.DirectionDown, Key.DirectionRight -> true
+                                else -> false
                             }
                         },
                         focusRequester = saveFocus,
@@ -450,6 +467,7 @@ private fun EditorMenuRow(
     height: Dp,
     focusRequester: FocusRequester?,
     onUp: (() -> Unit)? = null,
+    onDown: (() -> Unit)? = null,
     onFocus: (() -> Unit)? = null,
     onClick: () -> Unit,
     trailing: @Composable () -> Unit,
@@ -466,6 +484,15 @@ private fun EditorMenuRow(
                         Key.DirectionUp -> {
                             if (onUp != null) {
                                 onUp()
+                                true
+                            } else {
+                                false
+                            }
+                        }
+
+                        Key.DirectionDown -> {
+                            if (onDown != null) {
+                                onDown()
                                 true
                             } else {
                                 false

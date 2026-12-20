@@ -87,6 +87,7 @@ import com.philippgitpush.kawa.data.MediaKind
 import com.philippgitpush.kawa.data.MediaSummary
 import com.philippgitpush.kawa.data.Sources
 import com.philippgitpush.kawa.data.ProgressEntry
+import com.philippgitpush.kawa.data.Store
 import com.philippgitpush.kawa.data.t
 import java.io.File
 import kotlinx.coroutines.Job
@@ -640,6 +641,48 @@ fun SecondaryButton(
 }
 
 @Composable
+fun IconActionButton(
+    icon: ImageVector,
+    contentDescription: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
+    tint: Color? = null,
+    onFocusChanged: (Boolean) -> Unit = {},
+) {
+    TvClickable(
+        onClick = onClick,
+        modifier = modifier.size(46.dp),
+        focusRequester = focusRequester,
+        onFocusChanged = onFocusChanged,
+    ) { focused ->
+        val colors = KawaTheme.colors
+        val shape = ButtonShape
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    if (focused) colors.surfaceFocused else colors.surfaceRaised.copy(alpha = 0.88f),
+                    shape,
+                )
+                .border(
+                    width = if (focused) 2.dp else 1.dp,
+                    color = if (focused) colors.focusRing else colors.outlineStrong,
+                    shape = shape,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = tint ?: colors.text,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+    }
+}
+
+@Composable
 fun DestructiveConfirmDialog(
     title: String,
     message: String,
@@ -821,6 +864,27 @@ fun CoverImage(
 }
 
 @Composable
+internal fun FavoriteHeartBadge(
+    modifier: Modifier = Modifier,
+    size: Dp = 24.dp,
+    iconSize: Dp = 14.dp,
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .background(Palette.Deep.copy(alpha = 0.72f), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = KawaIcons.HeartFilled,
+            contentDescription = null,
+            tint = Palette.Negative,
+            modifier = Modifier.size(iconSize),
+        )
+    }
+}
+
+@Composable
 fun PosterCard(
     item: MediaSummary,
     onClick: () -> Unit,
@@ -831,6 +895,8 @@ fun PosterCard(
     progress: Float? = null,
     width: Dp? = null,
     height: Dp? = null,
+    showSourceBadge: Boolean = false,
+    showFavoriteBadge: Boolean = true,
 ) {
     val cardWidth = width ?: 148.dp
     val cardHeight = height ?: 222.dp
@@ -900,6 +966,23 @@ fun PosterCard(
                                 .height(4.dp)
                                 .background(Palette.AccentHigh),
                         )
+                    }
+                }
+                val isFavorite = showFavoriteBadge && Store.isFavorite(item.sourceId, item.id)
+                if (isFavorite || showSourceBadge) {
+                    Row(
+                        modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (isFavorite) FavoriteHeartBadge()
+                        if (showSourceBadge) {
+                            SourceAvatar(
+                                sourceId = item.sourceId,
+                                label = sourceName(item.sourceId),
+                                size = 24.dp,
+                            )
+                        }
                     }
                 }
             }
@@ -1035,6 +1118,13 @@ fun ContinueCard(
                                 .background(Palette.AccentHigh),
                         )
                     }
+                }
+                Box(modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)) {
+                    SourceAvatar(
+                        sourceId = entry.sourceId,
+                        label = sourceName(entry.sourceId),
+                        size = 24.dp,
+                    )
                 }
             }
             if (focused) {
@@ -1366,7 +1456,9 @@ fun MediaActionMenu(
     title: String,
     isMovie: Boolean,
     canRemoveFromContinue: Boolean,
+    isFavorite: Boolean,
     onOpenOverview: () -> Unit,
+    onToggleFavorite: () -> Unit,
     onRemoveFromContinue: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1408,6 +1500,11 @@ fun MediaActionMenu(
                         icon = KawaIcons.ArrowRight,
                         focusRequester = focus,
                         onClick = onOpenOverview,
+                    )
+                    MediaMenuRow(
+                        label = if (isFavorite) t("favorites.remove") else t("favorites.add"),
+                        icon = if (isFavorite) KawaIcons.HeartFilled else KawaIcons.Heart,
+                        onClick = onToggleFavorite,
                     )
                     if (canRemoveFromContinue) {
                         MediaMenuRow(

@@ -1896,7 +1896,7 @@ private fun NoStreamScreen(
     }
 }
 
-private suspend fun downloadThumbnail(url: String, outFile: File): String? = withContext(Dispatchers.IO) {
+internal suspend fun downloadThumbnail(url: String, outFile: File): String? = withContext(Dispatchers.IO) {
     runCatching {
         val request = Request.Builder().url(url).header("User-Agent", Net.UA).build()
         Net.client.newCall(request).execute().use { response ->
@@ -2409,7 +2409,10 @@ private fun PlayerScrubber(
             .focusRequester(scrubberFocus)
             .onFocusChanged {
                 val focused = it.isFocused
-                if (scrubberFocused != focused) scrubberFocused = focused
+                if (scrubberFocused != focused) {
+                    scrubberFocused = focused
+                    if (focused) UiSounds.focus()
+                }
             }
             .onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false

@@ -102,6 +102,14 @@ private class PendingRowKey(var key: String? = null)
 /** Last focused continue-watching entry key per "sourceId|continue" row memory key. */
 private val continueFocusKeys = HashMap<String, String>()
 
+internal fun resetHomeFocusMemory() {
+    continueFocusKeys.clear()
+    UiCache.homeFocus.clear()
+    UiCache.homeRowFocus.clear()
+    UiCache.homeListStates.clear()
+    UiCache.homeRowStates.clear()
+}
+
 private fun ProgressEntry.toSummary() = MediaSummary(
     sourceId = sourceId,
     kind = kind,
@@ -731,14 +739,28 @@ fun HomeScreen(
 
     val menuMedia = actionMedia
     if (menuMedia != null) {
+        val menuFavorite = Store.isFavorite(menuMedia.sourceId, menuMedia.id)
+        val closeMenu: () -> Unit = {
+            actionMedia = null
+            actionMediaEntry = null
+            scope.launch {
+                withFrameNanos { }
+                returnFocus()
+            }
+        }
         MediaActionMenu(
             title = menuMedia.title,
             isMovie = menuMedia.kind == MediaKind.MOVIE,
             canRemoveFromContinue = actionMediaEntry != null,
+            isFavorite = menuFavorite,
             onOpenOverview = {
                 actionMedia = null
                 actionMediaEntry = null
                 openDetail(menuMedia)
+            },
+            onToggleFavorite = {
+                toggleFavoriteWithToast(menuMedia, menuFavorite)
+                closeMenu()
             },
             onRemoveFromContinue = {
                 actionMediaEntry?.let { Store.removeFromContinueWatching(it) }
@@ -750,14 +772,7 @@ fun HomeScreen(
                     returnFocus()
                 }
             },
-            onDismiss = {
-                actionMedia = null
-                actionMediaEntry = null
-                scope.launch {
-                    withFrameNanos { }
-                    returnFocus()
-                }
-            },
+            onDismiss = closeMenu,
         )
     }
 
@@ -777,11 +792,22 @@ fun HomeScreen(
 
     val menuEntry = actionEntry
     if (menuEntry != null) {
+        val menuFavorite = Store.isFavorite(menuEntry.sourceId, menuEntry.mediaId)
+        val closeContinueMenu = {
+            actionEntry = null
+            val index = continueEntries.indexOfFirst { it.key == menuEntry.key }.takeIf { it >= 0 } ?: 0
+            pendingContinueFocus = ContinueFocusTarget(menuEntry.key, index)
+        }
         ContinueActionMenu(
             entry = menuEntry,
+            isFavorite = menuFavorite,
             onOpenOverview = {
                 actionEntry = null
                 openDetail(menuEntry.toSummary())
+            },
+            onToggleFavorite = {
+                toggleFavoriteWithToast(menuEntry.toSummary(), menuFavorite)
+                closeContinueMenu()
             },
             onRemove = {
                 val removedIndex = continueEntries.indexOfFirst { it.key == menuEntry.key }
@@ -793,11 +819,7 @@ fun HomeScreen(
                 pendingContinueFocus = ContinueFocusTarget(null, removedIndex.coerceAtLeast(0))
                 continueRevision++
             },
-            onDismiss = {
-                actionEntry = null
-                val index = continueEntries.indexOfFirst { it.key == menuEntry.key }.takeIf { it >= 0 } ?: 0
-                pendingContinueFocus = ContinueFocusTarget(menuEntry.key, index)
-            },
+            onDismiss = closeContinueMenu,
         )
     }
 }
@@ -1087,7 +1109,9 @@ private val ContinueDialogShape = RoundedCornerShape(16.dp)
 @Composable
 private fun ContinueActionMenu(
     entry: ProgressEntry,
+    isFavorite: Boolean,
     onOpenOverview: () -> Unit,
+    onToggleFavorite: () -> Unit,
     onRemove: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1136,6 +1160,11 @@ private fun ContinueActionMenu(
                         icon = KawaIcons.ArrowRight,
                         focusRequester = focus,
                         onClick = onOpenOverview,
+                    )
+                    ContinueMenuRow(
+                        label = if (isFavorite) t("favorites.remove") else t("favorites.add"),
+                        icon = if (isFavorite) KawaIcons.HeartFilled else KawaIcons.Heart,
+                        onClick = onToggleFavorite,
                     )
                     ContinueMenuRow(
                         label = t("common.remove_from_continue"),

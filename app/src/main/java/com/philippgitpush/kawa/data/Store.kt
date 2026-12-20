@@ -44,7 +44,7 @@ data class DbMigrationProgress(
  */
 object Store {
     private const val DB_NAME = "kawa.db"
-    private const val DB_VERSION = 6
+    private const val DB_VERSION = 7
     private const val EPISODE_ART_TTL_MS = 7L * 24 * 60 * 60 * 1000
     const val WATCHED_REMAINING_MS = 60_000L
     private const val EPISODE_ART_LIMIT = 200
@@ -54,6 +54,7 @@ object Store {
     private const val EPISODE_ART_PRUNE_EVERY = 8
     private const val TABLE_PROFILES = "profiles"
     private const val TABLE_PROGRESS = "progress"
+    private const val TABLE_FAVORITES = "favorites"
     private const val TABLE_FEEDS = "feed_cache"
     private const val TABLE_EPISODE_ART = "episode_art"
     private const val TABLE_META = "meta_cache"
@@ -85,6 +86,10 @@ object Store {
     private var entries = LinkedHashMap<String, ProgressEntry>()
     private val entriesByProfile = HashMap<Long, LinkedHashMap<String, ProgressEntry>>()
     private var loadedProfileId = -1L
+
+    private var favorites = LinkedHashMap<String, MediaSummary>()
+    private val favoritesByProfile = HashMap<Long, LinkedHashMap<String, MediaSummary>>()
+    private val favoritesState = mutableStateOf<List<MediaSummary>>(emptyList())
 
     // Cache maintenance counters: touched only on the single-threaded [io] executor.
     private var metaWritesSincePrune = 0
@@ -137,6 +142,7 @@ object Store {
                         ensureProfilesLocked()
                         migrateLegacyProgressLocked()
                         loadAllProgressLocked()
+                        loadAllFavoritesLocked()
                         // Frame cleanup scans the frames directory and the progress table; on slow TV
                         // storage that is noticeable, so only run it once a day instead of every launch.
                         val now = System.currentTimeMillis()
@@ -167,6 +173,9 @@ object Store {
                 entries.clear()
                 entries = LinkedHashMap()
                 entriesByProfile.clear()
+                favorites.clear()
+                favoritesByProfile.clear()
+                favoritesState.value = emptyList()
                 loadedProfileId = -1L
                 prepared = false
             }
@@ -337,6 +346,9 @@ object Store {
         if (!entriesByProfile.containsKey(profile.id)) {
             entriesByProfile[profile.id] = LinkedHashMap()
         }
+        if (!favoritesByProfile.containsKey(profile.id)) {
+            favoritesByProfile[profile.id] = LinkedHashMap()
+        }
         profile
     }
 
@@ -371,12 +383,14 @@ object Store {
         profiles.remove(target)
         profilesSnapshot = profiles.toList()
         entriesByProfile.remove(id)
+        favoritesByProfile.remove(id)
         if (prefs.getLong("active_profile", -1L) == id) {
             prefs.edit().putLong("active_profile", profiles.first().id).apply()
         }
         io.execute {
             runCatching { helper.writableDatabase.delete(TABLE_PROFILES, "id = ?", arrayOf(id.toString())) }
             runCatching { helper.writableDatabase.delete(TABLE_PROGRESS, "profile_id = ?", arrayOf(id.toString())) }
+            runCatching { helper.writableDatabase.delete(TABLE_FAVORITES, "profile_id = ?", arrayOf(id.toString())) }
             runCatching {
                 framesDir.listFiles()?.forEach { f ->
                     if (f.name.startsWith("${id}_")) f.delete()
@@ -419,6 +433,9 @@ object Store {
     private fun selectProfileLocked(profileId: Long) {
         val map = entriesByProfile[profileId] ?: loadProfileProgressLocked(profileId)
         entries = map
+        val favoriteMap = favoritesByProfile[profileId] ?: loadProfileFavoritesLocked(profileId)
+        favorites = favoriteMap
+        favoritesState.value = favoriteMap.values.toList()
         loadedProfileId = profileId
     }
 
@@ -507,6 +524,110 @@ object Store {
         }
         persistMigratedProgress(migrated)
         selectProfileLocked(currentProfileIdLocked())
+    }
+
+    // ------------------------------------------------------------ favorites
+
+    private fun favoriteKey(sourceId: String, mediaId: String): String = "$sourceId|$mediaId"
+
+    private fun readFavorite(c: Cursor, o: Int): MediaSummary {
+        val sourceId = c.getString(o + 1)
+        return MediaSummary(
+            sourceId = sourceId,
+            kind = MediaKind.valueOf(c.getString(o + 3)),
+            id = c.getString(o + 2),
+            title = c.getString(o + 4),
+            poster = upgradeCoverUrl(c.getStringOrNull(o + 5), sourceId),
+            banner = upgradeCoverUrl(c.getStringOrNull(o + 6), sourceId),
+        )
+    }
+
+    private fun loadProfileFavoritesLocked(profileId: Long): LinkedHashMap<String, MediaSummary> {
+        val map = LinkedHashMap<String, MediaSummary>()
+        runCatching {
+            helper.readableDatabase.query(
+                TABLE_FAVORITES,
+                arrayOf("key", "source_id", "media_id", "kind", "title", "poster", "banner"),
+                "profile_id = ?", arrayOf(profileId.toString()),
+                null, null, "updated_at DESC",
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val entry = runCatching { readFavorite(c, 0) }.getOrNull() ?: continue
+                    map[c.getString(0)] = entry
+                }
+            }
+        }
+        favoritesByProfile[profileId] = map
+        return map
+    }
+
+    private fun loadAllFavoritesLocked() {
+        favoritesByProfile.clear()
+        runCatching {
+            helper.readableDatabase.query(
+                TABLE_FAVORITES,
+                arrayOf("profile_id", "key", "source_id", "media_id", "kind", "title", "poster", "banner"),
+                null, null, null, null, "updated_at DESC",
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val entry = runCatching { readFavorite(c, 1) }.getOrNull() ?: continue
+                    val profileId = c.getLong(0)
+                    val key = c.getString(1)
+                    val map = favoritesByProfile[profileId]
+                        ?: LinkedHashMap<String, MediaSummary>().also { favoritesByProfile[profileId] = it }
+                    map[key] = entry
+                }
+            }
+        }
+        val knownIds = profiles.mapTo(HashSet<Long>()) { it.id }
+        favoritesByProfile.keys.retainAll(knownIds)
+        for (p in profiles) {
+            if (!favoritesByProfile.containsKey(p.id)) favoritesByProfile[p.id] = LinkedHashMap()
+        }
+        favorites = favoritesByProfile[currentProfileIdLocked()] ?: LinkedHashMap()
+        favoritesState.value = favorites.values.toList()
+    }
+
+    fun favorites(): List<MediaSummary> = favoritesState.value
+
+    fun isFavorite(sourceId: String, mediaId: String): Boolean =
+        favoritesState.value.any { it.sourceId == sourceId && it.id == mediaId }
+
+    fun setFavorite(item: MediaSummary, favorite: Boolean) = synchronized(this) {
+        val profileId = currentProfileIdLocked()
+        val current = favoritesByProfile[profileId] ?: favorites
+        val key = favoriteKey(item.sourceId, item.id)
+        val updated = LinkedHashMap<String, MediaSummary>()
+        if (favorite) updated[key] = item
+        current.forEach { (k, v) -> if (k != key) updated[k] = v }
+        favoritesByProfile[profileId] = updated
+        favorites = updated
+        favoritesState.value = updated.values.toList()
+        io.execute {
+            runCatching {
+                val db = helper.writableDatabase
+                if (favorite) {
+                    val cv = ContentValues().apply {
+                        put("profile_id", profileId)
+                        put("key", key)
+                        put("source_id", item.sourceId)
+                        put("media_id", item.id)
+                        put("kind", item.kind.name)
+                        put("title", item.title)
+                        put("poster", item.poster)
+                        put("banner", item.banner)
+                        put("updated_at", System.currentTimeMillis())
+                    }
+                    db.insertWithOnConflict(TABLE_FAVORITES, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                } else {
+                    db.delete(
+                        TABLE_FAVORITES,
+                        "profile_id = ? AND key = ?",
+                        arrayOf(profileId.toString(), key),
+                    )
+                }
+            }
+        }
     }
 
     private fun android.database.Cursor.getStringOrNull(index: Int): String? =
@@ -1109,6 +1230,24 @@ object Store {
             db.execSQL("CREATE INDEX idx_progress_profile_updated ON $TABLE_PROGRESS(profile_id, updated_at DESC)")
             db.execSQL(
                 """
+                CREATE TABLE $TABLE_FAVORITES (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    profile_id INTEGER NOT NULL REFERENCES $TABLE_PROFILES(id) ON DELETE CASCADE,
+                    key TEXT NOT NULL,
+                    source_id TEXT NOT NULL,
+                    media_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    poster TEXT,
+                    banner TEXT,
+                    updated_at INTEGER NOT NULL,
+                    UNIQUE(profile_id, key)
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX idx_favorites_profile_updated ON $TABLE_FAVORITES(profile_id, updated_at DESC)")
+            db.execSQL(
+                """
                 CREATE TABLE $TABLE_FEEDS (
                     source_id TEXT PRIMARY KEY,
                     payload TEXT NOT NULL,
@@ -1194,6 +1333,31 @@ object Store {
                 db.execSQL("CREATE INDEX IF NOT EXISTS idx_meta_updated ON $TABLE_META(updated_at)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS idx_episode_art_updated ON $TABLE_EPISODE_ART(updated_at)")
                 v = 6
+            }
+            if (v < 7) {
+                reportStep(t("store.adding_favorites"))
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS $TABLE_FAVORITES (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        profile_id INTEGER NOT NULL REFERENCES $TABLE_PROFILES(id) ON DELETE CASCADE,
+                        key TEXT NOT NULL,
+                        source_id TEXT NOT NULL,
+                        media_id TEXT NOT NULL,
+                        kind TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        poster TEXT,
+                        banner TEXT,
+                        updated_at INTEGER NOT NULL,
+                        UNIQUE(profile_id, key)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS idx_favorites_profile_updated " +
+                            "ON $TABLE_FAVORITES(profile_id, updated_at DESC)"
+                )
+                v = 7
             }
             if (v < newVersion) {
                 // Unknown newer schema: keep existing tables intact.

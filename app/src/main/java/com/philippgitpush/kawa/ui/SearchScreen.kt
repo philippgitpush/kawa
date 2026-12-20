@@ -3,12 +3,12 @@ package com.philippgitpush.kawa.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -94,22 +95,25 @@ private object SearchLocalState {
     val lastSearchArea = HashMap<String, Int>()
 }
 
+internal fun resetSearchNavigationMemory() {
+    UiCache.searchMemories.clear()
+    SearchLocalState.lastSearchArea.clear()
+}
+
 private fun itemKey(item: MediaSummary): String = item.sourceId + "|" + item.id
+
+internal const val SearchResultColumns = 6
 
 private val CategoryShape = RoundedCornerShape(14.dp)
 private val ResultShape = RoundedCornerShape(10.dp)
-private val SearchThumbShape = RoundedCornerShape(6.dp)
 private val YearDialogShape = RoundedCornerShape(16.dp)
 private val YearMenuShape = RoundedCornerShape(8.dp)
 
 private val GenreColumns = GridCells.Fixed(3)
-private val ResultColumns = GridCells.Fixed(3)
+private val ResultColumns = GridCells.Fixed(SearchResultColumns)
 private val GenreGridPadding = PaddingValues(bottom = 32.dp, top = 2.dp)
 private val GenreGridHArrangement = Arrangement.spacedBy(14.dp)
 private val GenreGridVArrangement = Arrangement.spacedBy(12.dp)
-private val ResultGridPadding = PaddingValues(bottom = 12.dp)
-private val ResultGridHArrangement = Arrangement.spacedBy(10.dp)
-private val ResultGridVArrangement = Arrangement.spacedBy(10.dp)
 private val GenreItemKey: (Int, GenreRef) -> Any = { _, genre -> genre.id }
 private val GenreItemContentType: (Int, GenreRef) -> Any? = { _, _ -> "category" }
 private val ResultItemKey: (Int, MediaSummary) -> Any = { _, item -> itemKey(item) }
@@ -710,7 +714,7 @@ fun SearchScreen(
             val base = resultController.currentIndex.coerceIn(0, (count - 1).coerceAtLeast(0))
             when (key) {
                 Key.DirectionLeft -> {
-                    if (base >= results.size || base % 3 == 0) {
+                    if (base >= results.size || base % SearchResultColumns == 0) {
                         if (resultController.focusedIndex == base && repeat == 0) {
                             resultController.cancelNavigation()
                             navFocusHeld = true
@@ -723,7 +727,7 @@ fun SearchScreen(
                 }
 
                 Key.DirectionRight -> {
-                    if (base < results.size && base % 3 != 2 && base + 1 < results.size) {
+                    if (base < results.size && base % SearchResultColumns != SearchResultColumns - 1 && base + 1 < results.size) {
                         resultController.focus(base + 1, scope)
                     }
                     true
@@ -735,7 +739,7 @@ fun SearchScreen(
                             if (results.isNotEmpty()) resultController.focus(results.lastIndex, scope)
                         }
 
-                        base < 3 -> {
+                        base < SearchResultColumns -> {
                             if (activeGenre == null && resultController.focusedIndex == base && repeat == 0) {
                                 resultController.cancelNavigation()
                                 val ok = runCatching { fieldFocus.requestFocus() }.getOrDefault(false)
@@ -746,14 +750,14 @@ fun SearchScreen(
                             }
                         }
 
-                        else -> resultController.focus(base - 3, scope)
+                        else -> resultController.focus(base - SearchResultColumns, scope)
                     }
                     true
                 }
 
                 Key.DirectionDown -> {
                     if (base < results.size) {
-                        val next = base + 3
+                        val next = base + SearchResultColumns
                         if (next < results.size) {
                             resultController.focus(next, scope)
                         } else if (loadMoreIndex >= 0) {
@@ -1052,23 +1056,44 @@ fun SearchScreen(
                             if (hasSearched) EmptyBox(t("search.no_results"))
                         }
 
-                        else -> Box(Modifier.fillMaxSize()) {
+                        else -> BoxWithConstraints(Modifier.fillMaxSize()) {
+                            val spacing = 16.dp
+                            val cardWidth = (maxWidth - spacing * (SearchResultColumns - 1)) /
+                                    SearchResultColumns
+                            val cardHeight = cardWidth * 1.5f
+                            val hPad = cardWidth * 0.025f + 2.dp
+                            val vPad = cardHeight * 0.025f + 2.dp
                             CompositionLocalProvider(LocalManagedFocusScroll provides true) {
                                 LazyVerticalGrid(
                                     columns = ResultColumns,
                                     state = resultController.state,
                                     modifier = Modifier
                                         .fillMaxSize()
+                                        .layout { measurable, constraints ->
+                                            val extra = hPad.roundToPx()
+                                            val width = constraints.maxWidth + extra * 2
+                                            val placeable = measurable.measure(
+                                                constraints.copy(minWidth = width, maxWidth = width)
+                                            )
+                                            layout(constraints.maxWidth, placeable.height) {
+                                                placeable.place(-extra, 0)
+                                            }
+                                        }
                                         .then(
                                             rememberSoftEdgeFade(
                                                 resultController.state,
-                                                top = 24.dp,
-                                                bottom = 36.dp
+                                                top = 16.dp,
+                                                bottom = 32.dp
                                             )
                                         ),
-                                    horizontalArrangement = ResultGridHArrangement,
-                                    verticalArrangement = ResultGridVArrangement,
-                                    contentPadding = ResultGridPadding,
+                                    horizontalArrangement = Arrangement.spacedBy(spacing),
+                                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                                    contentPadding = PaddingValues(
+                                        start = hPad,
+                                        end = hPad,
+                                        top = vPad,
+                                        bottom = vPad + 24.dp,
+                                    ),
                                 ) {
                                     itemsIndexed(
                                         results,
@@ -1086,22 +1111,40 @@ fun SearchScreen(
                                             }
                                         }
                                         val itemFocus = remember(source.id, key, index, mem, resultController) {
-                                            {
-                                                mem.focusKey = key
-                                                resultController.onItemFocused(index)
-                                                lastSearchArea = 2
-                                                navFocusHeld = false
-                                                pendingGenreFocus = false
+                                            { focused: Boolean ->
+                                                if (focused) {
+                                                    mem.focusKey = key
+                                                    resultController.onItemFocused(index)
+                                                    lastSearchArea = 2
+                                                    navFocusHeld = false
+                                                    pendingGenreFocus = false
+                                                }
                                             }
                                         }
                                         Box(resultItemKeyModifier) {
-                                            SearchResultRow(
-                                                item = item,
-                                                onClick = itemClick,
-                                                onLongClick = itemLongClick,
-                                                onFocus = itemFocus,
-                                                focusRequester = resultController.requester(index),
-                                            )
+                                            Column(Modifier.width(cardWidth)) {
+                                                PosterCard(
+                                                    item = item,
+                                                    onClick = itemClick,
+                                                    modifier = Modifier,
+                                                    focusRequester = resultController.requester(index),
+                                                    onFocus = itemFocus,
+                                                    onLongClick = itemLongClick,
+                                                    width = cardWidth,
+                                                    height = cardHeight,
+                                                )
+                                                Spacer(Modifier.height(10.dp))
+                                                Text(
+                                                    text = item.title,
+                                                    color = Palette.Secondary,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 2.dp),
+                                                )
+                                            }
                                         }
                                     }
                                     if (hasMore || loadingMore || loadMoreError != null) {
@@ -1167,14 +1210,30 @@ fun SearchScreen(
 
     val menuItem = actionItem
     if (menuItem != null) {
+        val menuFavorite = Store.isFavorite(menuItem.sourceId, menuItem.id)
+        val closeMenu: () -> Unit = {
+            actionItem = null
+            actionItemEntry = null
+            scope.launch {
+                withFrameNanos { }
+                val idx = resultRestoreIndex()
+                resultController.onItemFocused(idx)
+                resultController.focusIndex(idx)
+            }
+        }
         MediaActionMenu(
             title = menuItem.title,
             isMovie = menuItem.kind == MediaKind.MOVIE,
             canRemoveFromContinue = actionItemEntry != null,
+            isFavorite = menuFavorite,
             onOpenOverview = {
                 actionItem = null
                 actionItemEntry = null
                 currentOnOpenDetail.value.invoke(menuItem)
+            },
+            onToggleFavorite = {
+                toggleFavoriteWithToast(menuItem, menuFavorite)
+                closeMenu()
             },
             onRemoveFromContinue = {
                 actionItemEntry?.let { Store.removeFromContinueWatching(it) }
@@ -1187,16 +1246,7 @@ fun SearchScreen(
                     resultController.focusIndex(idx)
                 }
             },
-            onDismiss = {
-                actionItem = null
-                actionItemEntry = null
-                scope.launch {
-                    withFrameNanos { }
-                    val idx = resultRestoreIndex()
-                    resultController.onItemFocused(idx)
-                    resultController.focusIndex(idx)
-                }
-            },
+            onDismiss = closeMenu,
         )
     }
 
@@ -1602,87 +1652,6 @@ private fun CategoryTile(
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
             )
-        }
-    }
-}
-
-@Composable
-private fun SearchResultRow(
-    item: MediaSummary,
-    onClick: () -> Unit,
-    onLongClick: (() -> Unit)? = null,
-    onFocus: () -> Unit,
-    focusRequester: FocusRequester?,
-) {
-    val subtitle = remember(item.sourceId, item.kind) {
-        sourceName(item.sourceId) + " · " + kindName(item.kind)
-    }
-    val focusChanged: (Boolean) -> Unit = remember(onFocus) {
-        { focused -> if (focused) onFocus() }
-    }
-    TvClickable(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        focusRequester = focusRequester,
-        onFocusChanged = focusChanged,
-        onLongClick = onLongClick,
-    ) { focused ->
-        val shape = ResultShape
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(if (focused) Palette.RaisedHigh else Palette.Card)
-                .border(
-                    width = if (focused) 2.dp else 1.dp,
-                    color = if (focused) Palette.FocusRing else Palette.Hairline,
-                    shape = shape,
-                )
-                .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier
-                    .width(56.dp)
-                    .height(84.dp)
-                    .clip(SearchThumbShape)
-                    .background(Palette.Raised),
-            ) {
-                CoverImage(
-                    model = item.poster ?: item.banner,
-                    contentDescription = item.title,
-                    modifier = Modifier.fillMaxSize(),
-                    iconSize = 22.dp,
-                )
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = item.title,
-                    color = Palette.Text,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = if (focused) {
-                        Modifier.basicMarquee(
-                            iterations = Int.MAX_VALUE,
-                            repeatDelayMillis = 1400,
-                            initialDelayMillis = 600,
-                            velocity = 32.dp,
-                        )
-                    } else {
-                        Modifier
-                    },
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = subtitle,
-                    color = Palette.Secondary,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
         }
     }
 }

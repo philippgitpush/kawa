@@ -6,6 +6,8 @@ import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
+import androidx.compose.ui.AndroidComposeUiFlags
+import androidx.compose.ui.ExperimentalComposeUiApi
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
 
@@ -28,8 +30,10 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 class KawaApp : Application(), SingletonImageLoader.Factory {
+    @OptIn(ExperimentalComposeUiApi::class)
     override fun onCreate() {
         super.onCreate()
+        AndroidComposeUiFlags.isInteractionSoundEffectsEnabled = false
         instance = this
         I18n.init(this)
         UiSounds.init(this)

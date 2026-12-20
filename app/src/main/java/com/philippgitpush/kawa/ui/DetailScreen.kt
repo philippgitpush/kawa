@@ -126,6 +126,11 @@ private class DetailMemoryState {
 private object DetailMemory {
     private val entries = HashMap<String, DetailMemoryState>()
     fun forKey(key: String): DetailMemoryState = entries.getOrPut(key) { DetailMemoryState() }
+    fun clear() = entries.clear()
+}
+
+internal fun resetDetailMemory() {
+    DetailMemory.clear()
 }
 
 private val DetailHorizontalScrim = Brush.horizontalGradient(
@@ -175,6 +180,7 @@ fun DetailScreen(
     val overviewActionFocus = remember { FocusRequester() }
     val infoFocus = remember { FocusRequester() }
     val trailerFocus = remember { FocusRequester() }
+    val favoriteFocus = remember { FocusRequester() }
     val sheetFocus = remember { FocusRequester() }
     val emptyFocus = remember { FocusRequester() }
     val listAnchorFocus = remember { FocusRequester() }
@@ -190,7 +196,7 @@ fun DetailScreen(
     }
     var didInitialFocus by remember { mutableStateOf(false) }
     var infoFocused by remember { mutableStateOf(false) }
-    var overviewFocusWasTrailer by remember { mutableStateOf(false) }
+    var overviewLastButton by remember { mutableStateOf(0) }
 
     var selectedSeasonId by remember { mutableStateOf(memory.seasonId) }
     var episodes by remember { mutableStateOf<List<EpisodeItem>>(emptyList()) }
@@ -520,21 +526,41 @@ fun DetailScreen(
         }
     }
 
+    suspend fun loadSeasonEpisodes(seasonId: String): List<EpisodeItem> {
+        val key = item.sourceId + "|" + seasonId
+        UiCache.episodes[key]?.let { return it }
+        val persisted = withContext(Dispatchers.IO) { ContentCache.loadEpisodes(item.sourceId, seasonId) }
+        if (persisted != null && persisted.isNotEmpty()) {
+            UiCache.episodes[key] = persisted
+            return persisted
+        }
+        val fetched = runCatchingSafe { source.episodes(seasonId) }.getOrNull().orEmpty()
+        if (fetched.isNotEmpty()) {
+            UiCache.episodes[key] = fetched
+            withContext(Dispatchers.IO) { ContentCache.saveEpisodes(item.sourceId, seasonId, fetched) }
+        }
+        return fetched
+    }
+
     fun applyWatched(targets: List<EpisodeItem>, watched: Boolean) {
         val d = details ?: return
         if (targets.isEmpty()) return
-        val seasonNumber = d.seasons.firstOrNull { it.id == selectedSeasonId }?.number
+        val currentSeasonId = selectedSeasonId
+        val seasonNumber = d.seasons.firstOrNull { it.id == currentSeasonId }?.number
         val now = System.currentTimeMillis()
+        val mediaTitle = d.summary.title.ifBlank { item.title }
+        val poster = d.summary.poster ?: item.poster
+        val banner = d.summary.banner ?: item.banner
         val entries = targets.map { ep ->
             ProgressEntry(
                 key = progressKey(item.sourceId, item.id, seasonNumber, ep.number),
                 sourceId = item.sourceId,
                 mediaId = item.id,
                 kind = item.kind,
-                title = d.summary.title.ifBlank { item.title },
+                title = mediaTitle,
                 episodeTitle = ep.title,
-                poster = d.summary.poster ?: item.poster,
-                banner = d.summary.banner ?: item.banner,
+                poster = poster,
+                banner = banner,
                 thumbnailPath = null,
                 season = seasonNumber,
                 episode = ep.number,
@@ -545,8 +571,122 @@ fun DetailScreen(
                 watched = watched,
             )
         }
+        val continueBefore = if (watched && !d.isMovie) {
+            Store.continueEntryFor(item.sourceId, item.id)
+        } else null
+        val promote = continueBefore != null && entries.any { it.key == continueBefore.key }
+        val previousBackup = if (promote) {
+            val previous = continueBefore?.thumbnailPath?.let { File(it) }
+                ?.takeIf { it.exists() && it.length() > 0L }
+            previous?.let { file ->
+                runCatching {
+                    val tmp = File(file.parentFile, file.name + ".next.tmp")
+                    file.copyTo(tmp, overwrite = true)
+                    tmp
+                }.getOrNull()
+            }
+        } else null
+        val currentEpisodes = episodes
         Store.setWatched(entries, watched)
         watchedRevision++
+        if (!promote) return
+        val lastTarget = targets.maxByOrNull { it.number } ?: return
+        scope.launch {
+            val backup = previousBackup
+            try {
+                val curEps = if (currentSeasonId != null && episodesSeasonId == currentSeasonId) {
+                    currentEpisodes
+                } else if (currentSeasonId != null) {
+                    loadSeasonEpisodes(currentSeasonId)
+                } else emptyList()
+                var nextSeasonId = currentSeasonId
+                var nextSeasonNumber = seasonNumber
+                var nextEpisode = curEps.filter { it.number > lastTarget.number }
+                    .minByOrNull { it.number }
+                if (nextEpisode == null && currentSeasonId != null) {
+                    val seasons = d.seasons
+                    val curIdx = seasons.indexOfFirst { it.id == currentSeasonId }.let { idx ->
+                        if (idx >= 0) idx else seasons.indexOfFirst { it.number == seasonNumber }
+                    }
+                    if (curIdx >= 0) {
+                        for (i in curIdx + 1 until seasons.size) {
+                            val season = seasons[i]
+                            val eps = loadSeasonEpisodes(season.id)
+                            if (eps.isNotEmpty()) {
+                                nextSeasonId = season.id
+                                nextSeasonNumber = season.number
+                                nextEpisode = eps.first()
+                                break
+                            }
+                        }
+                    }
+                }
+                val next = nextEpisode ?: return@launch
+                val nextSeason = nextSeasonId ?: return@launch
+                val nextKey = progressKey(item.sourceId, item.id, nextSeasonNumber, next.number)
+                val nextFile = Store.frameFile(Store.activeProfileId, nextKey)
+                if ((!nextFile.exists() || nextFile.length() <= 0L) && backup != null) {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            nextFile.parentFile?.mkdirs()
+                            backup.copyTo(nextFile, overwrite = true)
+                        }
+                    }
+                }
+                val savedThumb = withContext(Dispatchers.IO) {
+                    nextFile.takeIf { it.exists() && it.length() > 0L }?.absolutePath
+                }
+                val nextEntry = ProgressEntry(
+                    key = nextKey,
+                    sourceId = item.sourceId,
+                    mediaId = item.id,
+                    kind = item.kind,
+                    title = mediaTitle,
+                    episodeTitle = next.title,
+                    poster = poster,
+                    banner = banner,
+                    thumbnailPath = savedThumb,
+                    season = nextSeasonNumber,
+                    episode = next.number,
+                    episodeId = next.id,
+                    positionMs = 0,
+                    durationMs = 0,
+                    updatedAt = System.currentTimeMillis(),
+                )
+                Store.saveUpNext(nextEntry)
+                val artKey = item.sourceId + "|" + item.id + "|" + nextSeason + "|" + (nextSeasonNumber ?: 1)
+                val cached = UiCache.episodeThumbs[artKey]
+                    ?: withContext(Dispatchers.IO) { Store.loadEpisodeArt(artKey) }
+                val thumbs = if (cached != null) {
+                    UiCache.episodeThumbs[artKey] = cached
+                    cached
+                } else {
+                    val artEpisodes = if (nextSeason == currentSeasonId && episodesSeasonId == currentSeasonId) {
+                        currentEpisodes
+                    } else {
+                        loadSeasonEpisodes(nextSeason)
+                    }
+                    val fetched = runCatchingSafe {
+                        EpisodeArt.forSeason(
+                            sourceId = item.sourceId,
+                            title = mediaTitle,
+                            seasonNumber = nextSeasonNumber ?: 1,
+                            episodes = artEpisodes.ifEmpty { listOf(next) },
+                        )
+                    }.getOrNull().orEmpty()
+                    if (fetched.isNotEmpty()) {
+                        Store.saveEpisodeArt(artKey, fetched)
+                        UiCache.episodeThumbs[artKey] = fetched
+                    }
+                    fetched
+                }
+                val artUrl = thumbs[next.number] ?: return@launch
+                val downloaded = downloadThumbnail(artUrl, nextFile) ?: return@launch
+                Store.saveUpNext(nextEntry.copy(thumbnailPath = downloaded))
+            } finally {
+                backup?.let { runCatching { it.delete() } }
+            }
+        }
     }
 
     fun openPlayer(ep: EpisodeItem?, servers: List<StreamServer>, server: StreamServer) {
@@ -672,6 +812,12 @@ fun DetailScreen(
                     }
                     val movieBusy = d.isMovie && directBusyKey == item.id
                     val trailerUrl = d.trailerUrl?.takeIf { it.isNotBlank() }
+                    val favoriteItem = item.copy(
+                        title = d.summary.title.ifBlank { item.title },
+                        poster = d.summary.poster ?: item.poster,
+                        banner = d.summary.banner ?: item.banner,
+                    )
+                    val isFavorite = Store.isFavorite(item.sourceId, item.id)
                     val buttonsAlpha = animateFloatAsState(
                         targetValue = if (infoFocused) 0.38f else 1f,
                         animationSpec = tween(220, easing = FastOutSlowInEasing),
@@ -701,10 +847,10 @@ fun DetailScreen(
                                 .directionKeyHandler { key ->
                                     when (key) {
                                         Key.DirectionDown -> {
-                                            val target = if (overviewFocusWasTrailer && trailerUrl != null) {
-                                                trailerFocus
-                                            } else {
-                                                overviewActionFocus
+                                            val target = when (overviewLastButton) {
+                                                1 -> if (trailerUrl != null) trailerFocus else overviewActionFocus
+                                                2 -> favoriteFocus
+                                                else -> overviewActionFocus
                                             }
                                             scope.launch {
                                                 withFrameNanos { }
@@ -761,7 +907,7 @@ fun DetailScreen(
                                 modifier = Modifier.directionKeyHandler(focusInfoFromButtons),
                                 focusRequester = overviewActionFocus,
                                 onFocusChanged = { focused ->
-                                    if (focused) overviewFocusWasTrailer = false
+                                    if (focused) overviewLastButton = 0
                                 },
                             )
                             if (trailerUrl != null) {
@@ -772,10 +918,21 @@ fun DetailScreen(
                                     modifier = Modifier.directionKeyHandler(focusInfoFromButtons),
                                     focusRequester = trailerFocus,
                                     onFocusChanged = { focused ->
-                                        if (focused) overviewFocusWasTrailer = true
+                                        if (focused) overviewLastButton = 1
                                     },
                                 )
                             }
+                            IconActionButton(
+                                icon = if (isFavorite) KawaIcons.HeartFilled else KawaIcons.Heart,
+                                contentDescription = if (isFavorite) t("favorites.remove") else t("favorites.add"),
+                                onClick = { toggleFavoriteWithToast(favoriteItem, isFavorite) },
+                                tint = if (isFavorite) Palette.Negative else null,
+                                modifier = Modifier.directionKeyHandler(focusInfoFromButtons),
+                                focusRequester = favoriteFocus,
+                                onFocusChanged = { focused ->
+                                    if (focused) overviewLastButton = 2
+                                },
+                            )
                         }
                     }
                 } else {

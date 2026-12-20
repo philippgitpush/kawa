@@ -184,6 +184,10 @@ private class SettingsMemory {
 
 private val settingsMemories = HashMap<Long, SettingsMemory>()
 
+internal fun resetSettingsNavigationMemory() {
+    settingsMemories.clear()
+}
+
 private object SettingsDebugPrefs {
     private const val PREFS = "kawa_settings"
     private const val KEY_ADVANCED_UNLOCKED = "advanced_unlocked"
