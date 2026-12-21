@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
 import android.os.Build
+
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -89,6 +90,7 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.philippgitpush.kawa.data.CaptchaFrame
 import com.philippgitpush.kawa.data.CaptchaRemote
 import com.philippgitpush.kawa.data.CaptchaRemoteControl
+import com.philippgitpush.kawa.data.CaptchaBroker
 import com.philippgitpush.kawa.data.CaptchaSession
 import com.philippgitpush.kawa.data.CaptchaState
 import com.philippgitpush.kawa.data.LocalWebServer
@@ -113,6 +115,9 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.net.URI
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlin.coroutines.resume
 
 private val EMPTY_BYTES = ByteArray(0)
@@ -165,14 +170,21 @@ fun CaptchaScreen(
     }
     val switchVisible = alternatives.isNotEmpty() && state !is CaptchaState.Success
     var pickerOpen by remember(session.id) { mutableStateOf(false) }
-    val url = remember(session.id) {
+    val phoneBase = remember(session.id) {
         LocalWebServer.ensureStarted()
         val host = Store.captchaHostOverride ?: localIpAddress()
-        "http://$host:${LocalWebServer.port}/c/${session.id}".also {
-            Log.i("KawaCaptcha", "phone url=$it provider=${session.provider} target=${session.targetUrl}")
+        "http://$host:${LocalWebServer.port}/c/"
+    }
+    var phoneCode by remember(session.id) { mutableStateOf("") }
+    if (showManual) {
+        DisposableEffect(session.id) {
+            val code = CaptchaBroker.openPhoneLink(session.id)
+            phoneCode = code
+            onDispose { CaptchaBroker.closePhoneLink(code) }
         }
     }
-    val qr = rememberQrBitmap(url, showManual)
+    val url = phoneBase + phoneCode
+    val qr = rememberQrBitmap(phoneBase + session.id, showManual)
     val cancelFocus = remember { FocusRequester() }
     val retryFocus = remember { FocusRequester() }
     val switchFocus = remember { FocusRequester() }
@@ -247,7 +259,7 @@ fun CaptchaScreen(
                         lastW = w
                         lastH = h
                     }
-                    val bitmap = frameBitmap!!
+                    val bitmap = frameBitmap
                     val ok = captureInto(activity, wv, bitmap, location, rect, mainHandler)
                     if (ok) {
                         val jpeg = withContext(Work.imageDecodeDispatcher) {
@@ -566,14 +578,13 @@ private fun CaptchaSourcePicker(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         ProvideKawaDensity {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Palette.Deep.copy(alpha = 0.82f)),
+            ModalBackdrop(
+                onDismiss = onDismiss,
+                scrimColor = Palette.Deep.copy(alpha = 0.82f),
                 contentAlignment = Alignment.Center,
-            ) {
+            ) { panelModifier ->
                 Column(
-                    modifier = Modifier
+                    modifier = panelModifier
                         .width(560.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(Palette.Card)
@@ -853,7 +864,10 @@ private fun createCaptchaWebView(
     wv.settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = true
-        databaseEnabled = true
+        // Older WebViews still support WebSQL; newer ones may drop the setter.
+        android.webkit.WebSettings::class.java.methods
+            .firstOrNull { it.name == "setDatabaseEnabled" && it.parameterTypes.singleOrNull() == Boolean::class.javaPrimitiveType }
+            ?.invoke(this, true)
         loadsImagesAutomatically = true
         mediaPlaybackRequiresUserGesture = false
         useWideViewPort = true
@@ -1147,7 +1161,8 @@ private const val CAPTCHA_AUTO_FALLBACK_PAGE_MS = 2_800L
 private const val CAPTCHA_WEBVIEW_SCALE_PERCENT = 50
 
 private class WebCaptchaControl : CaptchaRemoteControl {
-    private val lock = Object()
+    private val lock = ReentrantLock()
+    private val frameAvailable = lock.newCondition()
     private var seq = 0L
     private var frame: CaptchaFrame? = null
     private val handler = Handler(Looper.getMainLooper())
@@ -1164,10 +1179,10 @@ private class WebCaptchaControl : CaptchaRemoteControl {
         System.currentTimeMillis() - lastDemandAt < CAPTCHA_FRAME_DEMAND_TTL_MS
 
     fun publish(jpeg: ByteArray, width: Int, height: Int) {
-        synchronized(lock) {
+        lock.withLock {
             seq += 1
             frame = CaptchaFrame(seq, jpeg, width, height)
-            lock.notifyAll()
+            frameAvailable.signalAll()
         }
     }
 
@@ -1182,14 +1197,14 @@ private class WebCaptchaControl : CaptchaRemoteControl {
         handler.post { webView = null }
         lastDemandAt = 0L
         syncedCookies.clear()
-        synchronized(lock) {
+        lock.withLock {
             frame = null
         }
     }
 
     override fun awaitFrame(sinceSeq: Long, timeoutMs: Long): CaptchaFrame? {
         lastDemandAt = System.currentTimeMillis()
-        synchronized(lock) {
+        lock.withLock {
             val deadline = System.currentTimeMillis() + timeoutMs
             while (true) {
                 val current = frame
@@ -1197,7 +1212,8 @@ private class WebCaptchaControl : CaptchaRemoteControl {
                     return current
                 }
                 try {
-                    lock.wait((deadline - System.currentTimeMillis()).coerceAtLeast(1L))
+                    val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(1L)
+                    frameAvailable.await(remaining, TimeUnit.MILLISECONDS)
                 } catch (_: InterruptedException) {
                     return frame
                 }

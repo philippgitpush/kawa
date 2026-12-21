@@ -1,10 +1,16 @@
 package com.philippgitpush.kawa.ui
 
 import androidx.compose.foundation.gestures.ScrollableState
+import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
@@ -14,7 +20,10 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlinx.coroutines.CancellationException
@@ -25,6 +34,44 @@ import kotlinx.coroutines.launch
 
 /** Focuses the active navigation-rail tab when moving left out of the leftmost content item. */
 val LocalFocusActiveNavTab = staticCompositionLocalOf<() -> Unit> { {} }
+
+/**
+ * Tracks whether the user is currently driving the UI with touch or with a D-pad/remote.
+ * Touch mode hides focus visuals and avoids focus-driven scrolling; the first hardware
+ * navigation key switches back to TV mode so the focused item becomes visible again.
+ */
+object FocusInputMode {
+    var isTouch by mutableStateOf(false)
+        private set
+
+    fun onTouch() {
+        if (!isTouch) isTouch = true
+    }
+
+    fun onTvKey() {
+        if (isTouch) isTouch = false
+    }
+}
+
+fun Modifier.trackFocusInputMode(): Modifier = this
+    .pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.changes.any { it.pressed && !it.previousPressed }) {
+                    FocusInputMode.onTouch()
+                }
+            }
+        }
+    }
+    .onPreviewKeyEvent { event ->
+        if (event.type == KeyEventType.KeyDown &&
+            (isDirectionKey(event.key) || isActivationKey(event.key))
+        ) {
+            FocusInputMode.onTvKey()
+        }
+        false
+    }
 
 /**
  * Marks focus targets whose scrolling is driven by a controller; they skip the automatic
@@ -54,6 +101,7 @@ fun Modifier.directionKeyHandlerWithRepeat(handler: (Key, Int) -> Boolean): Modi
             Key.DirectionDown,
             Key.DirectionLeft,
             Key.DirectionRight -> {
+                FocusInputMode.onTvKey()
                 UiSounds.noteDirectionKey()
                 handler(event.key, event.nativeKeyEvent.repeatCount)
             }
@@ -116,17 +164,21 @@ class RetargetableScroller(private val state: ScrollableState) {
     }
 }
 
-/**
- * Deterministic focus navigation for a horizontal LazyRow: remembers the last focused column and
- * scrolls it into view continuously while focus moves as soon as the target cell is composed.
- */
-class RowFocusController(
-    val listState: LazyListState,
-    initialIndex: Int = 0,
-    private val focusMarginPx: Int = 0,
+private fun FocusRequester.tryRequestFocus(): Boolean = try {
+    requestFocus()
+} catch (c: CancellationException) {
+    throw c
+} catch (_: IllegalStateException) {
+    // A lazy item may not have attached its requester yet.
+    false
+}
+
+sealed class LazyFocusController(
+    state: ScrollableState,
+    initialIndex: Int,
 ) {
     private val requesters = HashMap<Int, FocusRequester>()
-    private val scroller = RetargetableScroller(listState)
+    private val scroller = RetargetableScroller(state)
     private var focusJob: Job? = null
     private var desiredIndex = initialIndex
     var currentIndex by mutableIntStateOf(initialIndex)
@@ -139,9 +191,98 @@ class RowFocusController(
 
     fun onItemFocused(index: Int) {
         focusedIndex = index
+        if (itemCount > 0) {
+            val safe = index.coerceIn(0, itemCount - 1)
+            currentIndex = safe
+            desiredIndex = safe
+        }
     }
 
-    private fun desiredDelta(): Float {
+    protected abstract fun desiredDelta(desiredIndex: Int): Float
+
+    private fun applyTarget(index: Int) {
+        val target = index.coerceIn(0, itemCount - 1)
+        currentIndex = target
+        desiredIndex = target
+    }
+
+    private suspend fun awaitFocus(target: Int, attempts: Int): Boolean {
+        repeat(attempts) {
+            if (desiredIndex != target) return false
+            if (requester(target).tryRequestFocus()) {
+                currentIndex = target
+                return true
+            }
+            withFrameNanos { }
+        }
+        return false
+    }
+
+    fun focus(index: Int, scope: CoroutineScope) {
+        if (itemCount <= 0) return
+        val target = index.coerceIn(0, itemCount - 1)
+        applyTarget(target)
+        scroller.drive(scope) { desiredDelta(desiredIndex) }
+        focusJob?.cancel()
+        focusJob = scope.launch { awaitFocus(target, attempts = 90) }
+    }
+
+    fun cancelNavigation() {
+        focusJob?.cancel()
+        focusJob = null
+        scroller.cancel()
+        if (focusedIndex >= 0 && itemCount > 0) {
+            val safe = focusedIndex.coerceIn(0, itemCount - 1)
+            currentIndex = safe
+            desiredIndex = safe
+        }
+    }
+
+    suspend fun focusIndex(index: Int, attempts: Int = 60): Boolean {
+        if (itemCount <= 0) return false
+        val target = index.coerceIn(0, itemCount - 1)
+        applyTarget(target)
+        scroller.cancel()
+        return coroutineScope {
+            scroller.drive(this) { desiredDelta(desiredIndex) }
+            var focused = false
+            repeat(attempts) {
+                if (desiredIndex != target) return@coroutineScope focused
+                if (!focused) {
+                    if (requester(target).tryRequestFocus()) {
+                        currentIndex = target
+                        focused = true
+                    }
+                }
+                if (focused && abs(desiredDelta(desiredIndex)) < 0.5f) return@coroutineScope true
+                withFrameNanos { }
+            }
+            focused
+        }
+    }
+
+    /** Syncs focus to an already visible item after a touch scroll without scrolling. */
+    suspend fun focusVisible(index: Int, attempts: Int = 12): Boolean {
+        if (itemCount <= 0) return false
+        val target = index.coerceIn(0, itemCount - 1)
+        applyTarget(target)
+        scroller.cancel()
+        focusJob?.cancel()
+        focusJob = null
+        return awaitFocus(target, attempts)
+    }
+}
+
+/**
+ * Deterministic focus navigation for a horizontal LazyRow: remembers the last focused column and
+ * scrolls it into view continuously while focus moves as soon as the target cell is composed.
+ */
+class RowFocusController(
+    val listState: LazyListState,
+    initialIndex: Int = 0,
+    private val focusMarginPx: Int = 0,
+) : LazyFocusController(listState, initialIndex) {
+    override fun desiredDelta(desiredIndex: Int): Float {
         val info = listState.layoutInfo
         if (itemCount <= 0 || info.visibleItemsInfo.isEmpty()) return 0f
         val target = desiredIndex.coerceIn(0, itemCount - 1)
@@ -177,73 +318,6 @@ class RowFocusController(
             else -> 0f
         }
     }
-
-    private fun applyTarget(index: Int) {
-        val target = index.coerceIn(0, itemCount - 1)
-        currentIndex = target
-        desiredIndex = target
-    }
-
-    private suspend fun awaitFocus(target: Int, attempts: Int): Boolean {
-        repeat(attempts) {
-            if (desiredIndex != target) return false
-            val requester = requester(target)
-            val focused = try {
-                requester.requestFocus()
-            } catch (_: Throwable) {
-                false
-            }
-            if (focused) {
-                currentIndex = target
-                return true
-            }
-            withFrameNanos { }
-        }
-        return false
-    }
-
-    fun focus(index: Int, scope: CoroutineScope) {
-        if (itemCount <= 0) return
-        val target = index.coerceIn(0, itemCount - 1)
-        applyTarget(target)
-        scroller.drive(scope) { desiredDelta() }
-        focusJob?.cancel()
-        focusJob = scope.launch { awaitFocus(target, attempts = 90) }
-    }
-
-    fun cancelNavigation() {
-        focusJob?.cancel()
-        focusJob = null
-    }
-
-    suspend fun focusIndex(index: Int, attempts: Int = 60): Boolean {
-        if (itemCount <= 0) return false
-        val target = index.coerceIn(0, itemCount - 1)
-        applyTarget(target)
-        scroller.cancel()
-        return coroutineScope {
-            scroller.drive(this) { desiredDelta() }
-            var focused = false
-            repeat(attempts) {
-                if (desiredIndex != target) return@coroutineScope focused
-                if (!focused) {
-                    val requester = requester(target)
-                    val ok = try {
-                        requester.requestFocus()
-                    } catch (_: Throwable) {
-                        false
-                    }
-                    if (ok) {
-                        currentIndex = target
-                        focused = true
-                    }
-                }
-                if (focused && abs(desiredDelta()) < 0.5f) return@coroutineScope true
-                withFrameNanos { }
-            }
-            focused
-        }
-    }
 }
 
 /**
@@ -252,28 +326,13 @@ class RowFocusController(
  */
 class GridFocusController(
     val state: LazyGridState,
-    val columns: Int,
-) {
-    private val requesters = HashMap<Int, FocusRequester>()
-    private val scroller = RetargetableScroller(state)
-    private var focusJob: Job? = null
-    private var desiredIndex = 0
-    var currentIndex by mutableIntStateOf(0)
-        private set
-    var focusedIndex by mutableIntStateOf(-1)
-        private set
-    var itemCount: Int = 0
+    var columns: Int,
+) : LazyFocusController(state, 0) {
     var focusMarginPx: Int = 0
     var fullSpanIndex: Int = -1
     var fullSpanHeightPx: Int = 0
 
-    fun requester(index: Int): FocusRequester = requesters.getOrPut(index) { FocusRequester() }
-
-    fun onItemFocused(index: Int) {
-        focusedIndex = index
-    }
-
-    private fun desiredDelta(): Float {
+    override fun desiredDelta(desiredIndex: Int): Float {
         val info = state.layoutInfo
         val visible = info.visibleItemsInfo
         if (itemCount <= 0 || visible.isEmpty()) return 0f
@@ -316,71 +375,56 @@ class GridFocusController(
         val bottom = top + anchor.size.height
         return if (rowDiff > 0) (bottom - maxOffset).toFloat() else (top - minOffset).toFloat()
     }
+}
 
-    private fun applyTarget(index: Int) {
-        val target = index.coerceIn(0, itemCount - 1)
-        currentIndex = target
-        desiredIndex = target
-    }
+@Composable
+internal fun rememberTouchScrollFocus(
+    state: LazyListState,
+    onScrolled: suspend (Int) -> Unit,
+) {
+    rememberTouchScrollFocus(
+        interactionSource = state.interactionSource,
+        isScrolling = { state.isScrollInProgress },
+        firstVisibleIndex = { state.firstVisibleItemIndex },
+        onScrolled = onScrolled,
+    )
+}
 
-    private suspend fun awaitFocus(target: Int, attempts: Int): Boolean {
-        repeat(attempts) {
-            if (desiredIndex != target) return false
-            val requester = requester(target)
-            val focused = try {
-                requester.requestFocus()
-            } catch (_: Throwable) {
-                false
-            }
-            if (focused) {
-                currentIndex = target
-                return true
-            }
-            withFrameNanos { }
-        }
-        return false
-    }
+@Composable
+internal fun rememberTouchScrollFocus(
+    state: LazyGridState,
+    onScrolled: suspend (Int) -> Unit,
+) {
+    rememberTouchScrollFocus(
+        interactionSource = state.interactionSource,
+        isScrolling = { state.isScrollInProgress },
+        firstVisibleIndex = { state.firstVisibleItemIndex },
+        onScrolled = onScrolled,
+    )
+}
 
-    fun focus(index: Int, scope: CoroutineScope) {
-        if (itemCount <= 0) return
-        val target = index.coerceIn(0, itemCount - 1)
-        applyTarget(target)
-        scroller.drive(scope) { desiredDelta() }
-        focusJob?.cancel()
-        focusJob = scope.launch { awaitFocus(target, attempts = 90) }
-    }
-
-    fun cancelNavigation() {
-        focusJob?.cancel()
-        focusJob = null
-    }
-
-    suspend fun focusIndex(index: Int, attempts: Int = 60): Boolean {
-        if (itemCount <= 0) return false
-        val target = index.coerceIn(0, itemCount - 1)
-        applyTarget(target)
-        scroller.cancel()
-        return coroutineScope {
-            scroller.drive(this) { desiredDelta() }
-            var focused = false
-            repeat(attempts) {
-                if (desiredIndex != target) return@coroutineScope focused
-                if (!focused) {
-                    val requester = requester(target)
-                    val ok = try {
-                        requester.requestFocus()
-                    } catch (_: Throwable) {
-                        false
-                    }
-                    if (ok) {
-                        currentIndex = target
-                        focused = true
-                    }
+@Composable
+private fun rememberTouchScrollFocus(
+    interactionSource: InteractionSource,
+    isScrolling: () -> Boolean,
+    firstVisibleIndex: () -> Int,
+    onScrolled: suspend (Int) -> Unit,
+) {
+    val currentIsScrolling = rememberUpdatedState(isScrolling)
+    val currentFirstVisibleIndex = rememberUpdatedState(firstVisibleIndex)
+    val currentOnScrolled = rememberUpdatedState(onScrolled)
+    LaunchedEffect(interactionSource) {
+        var dragging = false
+        interactionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is DragInteraction.Start -> dragging = true
+                is DragInteraction.Stop, is DragInteraction.Cancel -> {
+                    if (!dragging) return@collect
+                    dragging = false
+                    while (currentIsScrolling.value()) withFrameNanos { }
+                    currentOnScrolled.value(currentFirstVisibleIndex.value())
                 }
-                if (focused && abs(desiredDelta()) < 0.5f) return@coroutineScope true
-                withFrameNanos { }
             }
-            focused
         }
     }
 }
@@ -401,11 +445,7 @@ class FocusRowMemory(initialIndex: Int = 0) {
     fun focus(index: Int): Boolean {
         val target = index.coerceIn(0, (itemCount - 1).coerceAtLeast(0))
         val requester = requesters[target] ?: return false
-        val ok = try {
-            requester.requestFocus()
-        } catch (_: Throwable) {
-            false
-        }
+        val ok = requester.tryRequestFocus()
         if (ok) lastIndex = target
         return ok
     }

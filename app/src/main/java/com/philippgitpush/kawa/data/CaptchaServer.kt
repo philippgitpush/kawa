@@ -4,6 +4,7 @@ import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.io.BufferedInputStream
@@ -48,6 +49,38 @@ data class CaptchaSession(
 
 object CaptchaBroker {
     private val sessions = ConcurrentHashMap<String, CaptchaSession>()
+    private val phoneLinks = mutableMapOf<String, String>()
+    private val random = java.security.SecureRandom()
+    private val animals = listOf(
+        "ant", "bat", "bear", "bee", "cat", "cow", "crab", "crow", "deer", "dog",
+        "duck", "elk", "fish", "fox", "frog", "goat", "hawk", "lion", "lynx", "mole",
+        "owl", "panda", "pig", "puma", "seal", "swan", "tiger", "wolf", "yak", "zebra",
+    )
+    private var retryAfterMs = 0L
+
+    @Synchronized
+    fun openPhoneLink(id: String): String {
+        var code: String
+        do {
+            code = animals[random.nextInt(animals.size)] + (1000 + random.nextInt(9000))
+        } while (code in phoneLinks)
+        phoneLinks[code] = id
+        return code
+    }
+
+    @Synchronized
+    fun closePhoneLink(code: String) {
+        phoneLinks.remove(code)
+    }
+
+    @Synchronized
+    fun resolvePhoneLink(code: String): String? {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now < retryAfterMs) return null
+        val id = phoneLinks[code.lowercase()]
+        if (id == null) retryAfterMs = now + 500L
+        return id
+    }
 
     fun create(challenge: CaptchaRequiredException): CaptchaSession =
         register(challenge.provider, challenge.challengeUrl, challenge.refererUrl)
@@ -284,7 +317,12 @@ object LocalWebServer {
                 pageHtml("Kawa", "<p>${t("captcha.no_active_session")}</p>")
             )
 
-            path.startsWith("/c/") -> handlePage(path.removePrefix("/c/"), req, out)
+            path.startsWith("/c/") -> {
+                val key = path.removePrefix("/c/").trimEnd('/')
+                val id = if (key.length == 32) key else CaptchaBroker.resolvePhoneLink(key)
+                handlePage(id.orEmpty(), req, out)
+            }
+
             path.startsWith("/px/") -> {
                 val params = parseQuery(target.substringAfter('?', ""))
                 if (params["u"] != null) {
@@ -740,7 +778,7 @@ object LocalWebServer {
         for ((k, v) in headersMap) builder.header(k, v)
         if (requestBody != null) {
             val ct = req.headers["content-type"] ?: "application/octet-stream"
-            builder.method(req.method, okhttp3.RequestBody.create(ct.toMediaTypeOrNull(), requestBody))
+            builder.method(req.method, requestBody.toRequestBody(ct.toMediaTypeOrNull()))
         }
         val resp = try {
             Net.hostNoRedirectClient.newCall(builder.build()).execute()
@@ -1018,7 +1056,7 @@ object LocalWebServer {
             if (isAdHost(host)) el.remove()
         }
         // Drop common ad containers by id/class token.
-        val all = doc.body()?.allElements?.toList().orEmpty()
+        val all = doc.body().allElements.toList()
         for (el in all) {
             if (el.tagName() in nonAdTags) continue
             val tokens = (el.id() + " " + el.className()).split(whitespaceRegex)

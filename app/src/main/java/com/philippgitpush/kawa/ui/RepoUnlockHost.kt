@@ -104,14 +104,13 @@ private fun PinDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         ProvideKawaDensity {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Palette.Deep.copy(alpha = 0.72f)),
+            ModalBackdrop(
+                onDismiss = onDismiss,
+                scrimColor = Palette.Deep.copy(alpha = 0.72f),
                 contentAlignment = Alignment.Center,
-            ) {
+            ) { panelModifier ->
                 Column(
-                    modifier = Modifier
+                    modifier = panelModifier
                         .width(420.dp)
                         .clip(shape)
                         .background(Palette.Deep.copy(alpha = 0.97f))

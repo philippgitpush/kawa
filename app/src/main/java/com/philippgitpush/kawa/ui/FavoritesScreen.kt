@@ -53,14 +53,12 @@ import com.philippgitpush.kawa.data.Store
 import com.philippgitpush.kawa.data.t
 import kotlinx.coroutines.launch
 
-private const val FavoriteColumnsCount = 6
-private val FavoriteColumns = GridCells.Fixed(FavoriteColumnsCount)
 private val FavoriteItemKey: (Int, MediaSummary) -> Any = { _, item -> favoriteKey(item) }
 private val FavoriteItemContentType: (Int, MediaSummary) -> Any? = { _, _ -> "favorite" }
 
 class FavoritesMemory {
     val gridState = LazyGridState()
-    val controller = GridFocusController(gridState, columns = FavoriteColumnsCount)
+    val controller = GridFocusController(gridState, columns = MinGridColumns)
     var focusKey: String? = null
 }
 
@@ -95,6 +93,11 @@ fun FavoritesScreen(
     val gridFocusMarginPx = with(LocalDensity.current) { 16.dp.roundToPx() }
     controller.focusMarginPx = gridFocusMarginPx
     controller.itemCount = favorites.size
+    rememberTouchScrollFocus(controller.state) { index ->
+        if (favorites.isNotEmpty()) {
+            controller.focusVisible(index.coerceIn(0, favorites.lastIndex))
+        }
+    }
 
     val returnFocus: () -> Boolean = {
         if (actionItem != null) {
@@ -128,47 +131,6 @@ fun FavoritesScreen(
         }
     }
 
-    val itemKeyModifier = remember(controller, scope, navFocus) {
-        Modifier.directionKeyHandlerWithRepeat { key, repeat ->
-            val count = controller.itemCount
-            if (count <= 0) return@directionKeyHandlerWithRepeat true
-            val base = controller.currentIndex.coerceIn(0, count - 1)
-            when (key) {
-                Key.DirectionLeft -> {
-                    if (base % FavoriteColumnsCount == 0) {
-                        if (controller.focusedIndex == base && repeat == 0) {
-                            controller.cancelNavigation()
-                            navFocus()
-                        }
-                    } else {
-                        controller.focus(base - 1, scope)
-                    }
-                    true
-                }
-
-                Key.DirectionRight -> {
-                    if (base % FavoriteColumnsCount != FavoriteColumnsCount - 1 && base + 1 < count) {
-                        controller.focus(base + 1, scope)
-                    }
-                    true
-                }
-
-                Key.DirectionUp -> {
-                    if (base >= FavoriteColumnsCount) controller.focus(base - FavoriteColumnsCount, scope)
-                    true
-                }
-
-                Key.DirectionDown -> {
-                    if (base + FavoriteColumnsCount < count) {
-                        controller.focus(base + FavoriteColumnsCount, scope)
-                    }
-                    true
-                }
-
-                else -> false
-            }
-        }
-    }
 
     fun closeMenu() {
         actionItem = null
@@ -254,13 +216,56 @@ fun FavoritesScreen(
             } else {
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                     val spacing = 16.dp
-                    val cardWidth = (maxWidth - spacing * (FavoriteColumnsCount - 1)) / FavoriteColumnsCount
+                    val columns = responsiveGridColumns(maxWidth, spacing)
+                    controller.columns = columns
+                    val itemKeyModifier = remember(controller, scope, navFocus, columns) {
+                        Modifier.directionKeyHandlerWithRepeat { key, repeat ->
+                            val count = controller.itemCount
+                            if (count <= 0) return@directionKeyHandlerWithRepeat true
+                            val base = controller.currentIndex.coerceIn(0, count - 1)
+                            when (key) {
+                                Key.DirectionLeft -> {
+                                    if (base % columns == 0) {
+                                        if (controller.focusedIndex == base && repeat == 0) {
+                                            controller.cancelNavigation()
+                                            navFocus()
+                                        }
+                                    } else {
+                                        controller.focus(base - 1, scope)
+                                    }
+                                    true
+                                }
+
+                                Key.DirectionRight -> {
+                                    if (base % columns != columns - 1 && base + 1 < count) {
+                                        controller.focus(base + 1, scope)
+                                    }
+                                    true
+                                }
+
+                                Key.DirectionUp -> {
+                                    if (base >= columns) controller.focus(base - columns, scope)
+                                    true
+                                }
+
+                                Key.DirectionDown -> {
+                                    if (base + columns < count) {
+                                        controller.focus(base + columns, scope)
+                                    }
+                                    true
+                                }
+
+                                else -> false
+                            }
+                        }
+                    }
+                    val cardWidth = (maxWidth - spacing * (columns - 1)) / columns
                     val cardHeight = cardWidth * 1.5f
                     val hPad = cardWidth * 0.025f + 2.dp
                     val vPad = cardHeight * 0.025f + 2.dp
                     CompositionLocalProvider(LocalManagedFocusScroll provides true) {
                         LazyVerticalGrid(
-                            columns = FavoriteColumns,
+                            columns = GridCells.Fixed(columns),
                             state = controller.state,
                             modifier = Modifier
                                 .fillMaxSize()

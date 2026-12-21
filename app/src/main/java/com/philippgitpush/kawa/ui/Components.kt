@@ -8,8 +8,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,6 +49,7 @@ import androidx.compose.ui.focus.FocusTargetModifierNode
 import androidx.compose.ui.focus.Focusability
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -59,8 +62,11 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.node.DelegatingNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.relocation.bringIntoView
@@ -95,7 +101,41 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 
-/** Requests focus, retrying briefly while the target node is being composed/laid out. */
+/** Fullscreen dialog backdrop that dismisses on a tap outside the content panel. */
+@Composable
+fun ModalBackdrop(
+    onDismiss: (() -> Unit)?,
+    scrimColor: Color,
+    modifier: Modifier = Modifier,
+    contentAlignment: Alignment = Alignment.TopStart,
+    content: @Composable BoxScope.(Modifier) -> Unit,
+) {
+    var panelBounds by remember { mutableStateOf(Rect.Zero) }
+    val dismiss = onDismiss
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(modifier)
+            .background(scrimColor)
+            .then(
+                if (dismiss != null) {
+                    Modifier.pointerInput(dismiss) {
+                        detectTapGestures { position ->
+                            if (!panelBounds.contains(position)) dismiss()
+                        }
+                    }
+                } else Modifier
+            ),
+        contentAlignment = contentAlignment,
+    ) {
+        content(
+            Modifier.onGloballyPositioned { coordinates ->
+                panelBounds = coordinates.boundsInParent()
+            }
+        )
+    }
+}
+
 /** Focuses immediately after composition, retrying frame by frame while the node is laid out. */
 suspend fun requestFocusNow(requester: FocusRequester, attempts: Int = 8): Boolean {
     repeat(attempts) {
@@ -141,6 +181,7 @@ private class LongPressTracker {
 /** Non-observable holder for the latest callbacks; avoids per-clickable state allocations. */
 private class TvClickableHandlers {
     var onClick: () -> Unit = {}
+    var touchClick: (() -> Unit)? = null
     var onLongClick: (() -> Unit)? = null
     var onFocusChanged: (Boolean) -> Unit = {}
     var enabled: Boolean = true
@@ -190,6 +231,22 @@ private val ButtonShape = RoundedCornerShape(8.dp)
 private val ChipShape = RoundedCornerShape(6.dp)
 private const val CardCornerRadiusDp = 10f
 private const val CardFocusInsetDp = 4f
+
+internal const val MinGridColumns = 6
+internal val GridMinCardWidth = 128.dp
+
+internal fun responsiveGridColumns(
+    availableWidth: Dp,
+    spacing: Dp,
+    minCardWidth: Dp = GridMinCardWidth,
+    minColumns: Int = MinGridColumns,
+): Int {
+    if (availableWidth <= 0.dp) return minColumns
+    val slot = (minCardWidth + spacing).value
+    if (slot <= 0f) return minColumns
+    return ((availableWidth + spacing).value / slot).toInt().coerceAtLeast(minColumns)
+}
+
 private val CardShape = RoundedCornerShape(CardCornerRadiusDp.dp)
 
 // Concentric corners: inner radius = outer radius - inset, so the gap between the focus
@@ -264,12 +321,14 @@ fun TvClickable(
     onFocusChanged: (Boolean) -> Unit = {},
     enabled: Boolean = true,
     onLongClick: (() -> Unit)? = null,
+    touchClick: (() -> Unit)? = null,
     content: @Composable (focused: Boolean) -> Unit,
 ) {
     val focusedState = remember { mutableStateOf(false) }
-    val focused = focusedState.value
+    val focused = focusedState.value && !FocusInputMode.isTouch
     val handlers = remember { TvClickableHandlers() }
     handlers.onClick = onClick
+    handlers.touchClick = touchClick
     handlers.onLongClick = onLongClick
     handlers.onFocusChanged = onFocusChanged
     handlers.enabled = enabled
@@ -280,13 +339,15 @@ fun TvClickable(
     val exposeSemantics = (context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager)
         ?.isTouchExplorationEnabled == true
     val managedScroll = LocalManagedFocusScroll.current
+    val touchFocus = remember { FocusRequester() }
+    val effectiveFocusRequester = focusRequester ?: touchFocus
 
     val onFocusHandler = remember {
         { state: FocusState ->
             val f = state.isFocused
             if (f != focusedState.value) {
                 focusedState.value = f
-                if (f) UiSounds.focus()
+                if (f && !FocusInputMode.isTouch) UiSounds.focus()
                 if (!f) tracker.cancel()
                 handlers.onFocusChanged(f)
             }
@@ -294,6 +355,11 @@ fun TvClickable(
     }
     val keyHandler = remember(scope) {
         { event: KeyEvent ->
+            if (event.type == KeyEventType.KeyDown &&
+                (isDirectionKey(event.key) || isActivationKey(event.key))
+            ) {
+                FocusInputMode.onTvKey()
+            }
             if (!handlers.enabled) {
                 false
             } else if (event.type == KeyEventType.KeyDown && isDirectionKey(event.key)) {
@@ -356,9 +422,32 @@ fun TvClickable(
 
     Box(
         modifier = modifier
-            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .focusRequester(effectiveFocusRequester)
             .onFocusChanged(onFocusHandler)
             .onKeyEvent(keyHandler)
+            .pointerInput(enabled, effectiveFocusRequester, onLongClick != null) {
+                if (!enabled) return@pointerInput
+                detectTapGestures(
+                    onTap = {
+                        FocusInputMode.onTouch()
+                        runCatching { effectiveFocusRequester.requestFocus() }
+                        UiSounds.confirm()
+                        val touch = handlers.touchClick
+                        if (touch != null) touch() else handlers.onClick()
+                    },
+                    onLongPress = if (onLongClick != null) {
+                        {
+                            FocusInputMode.onTouch()
+                            runCatching { effectiveFocusRequester.requestFocus() }
+                            val longClick = handlers.onLongClick
+                            if (longClick != null) {
+                                UiSounds.confirm()
+                                longClick()
+                            }
+                        }
+                    } else null,
+                )
+            }
             .then(
                 when {
                     !enabled -> Modifier
@@ -713,14 +802,13 @@ fun DestructiveConfirmDialog(
                     }
                 }
             }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(DialogScrim),
+            ModalBackdrop(
+                onDismiss = onDismiss,
+                scrimColor = DialogScrim,
                 contentAlignment = Alignment.Center,
-            ) {
+            ) { panelModifier ->
                 Column(
-                    modifier = Modifier
+                    modifier = panelModifier
                         .widthIn(max = 760.dp)
                         .fillMaxWidth()
                         .padding(horizontal = 24.dp),
@@ -1198,10 +1286,21 @@ internal fun ProfileAvatarCircle(
     }
 }
 
+internal fun Modifier.messageBackdrop(horizontal: Dp = 14.dp, vertical: Dp = 8.dp): Modifier =
+    background(Palette.Deep.copy(alpha = 0.92f), RoundedCornerShape(10.dp))
+        .padding(horizontal = horizontal, vertical = vertical)
+
 @Composable
-fun LoadingBox(modifier: Modifier = Modifier, label: String = t("common.loading")) {
+fun LoadingBox(
+    modifier: Modifier = Modifier,
+    label: String = t("common.loading"),
+    showBackdrop: Boolean = false,
+) {
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            modifier = if (showBackdrop) Modifier.messageBackdrop(22.dp, 16.dp) else Modifier,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             CircularProgressIndicator(
                 color = Palette.AccentHigh,
                 strokeWidth = 2.dp,
@@ -1210,8 +1309,9 @@ fun LoadingBox(modifier: Modifier = Modifier, label: String = t("common.loading"
             Spacer(Modifier.height(16.dp))
             Text(
                 text = label,
-                color = Palette.Secondary,
+                color = Palette.Text,
                 style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
             )
         }
     }
@@ -1224,6 +1324,7 @@ fun ErrorBox(
     onRetry: (() -> Unit)? = null,
     onBack: (() -> Unit)? = null,
     retryLabel: String = t("common.try_again"),
+    showBackdrop: Boolean = false,
 ) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
@@ -1233,7 +1334,8 @@ fun ErrorBox(
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.padding(32.dp),
+            modifier = if (showBackdrop) Modifier.padding(12.dp).messageBackdrop(20.dp, 20.dp)
+            else Modifier.padding(32.dp),
         ) {
             Text(
                 text = t("common.load_failed"),
@@ -1443,7 +1545,7 @@ fun EmptyBox(message: String, modifier: Modifier = Modifier) {
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Text(
             text = message,
-            color = Palette.Secondary,
+            color = Palette.Text,
             style = MaterialTheme.typography.bodyLarge,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(32.dp),
@@ -1476,9 +1578,12 @@ fun MediaActionMenu(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         ProvideKawaDensity {
-            Box(Modifier.fillMaxSize().background(Palette.Deep.copy(alpha = 0.72f))) {
+            ModalBackdrop(
+                onDismiss = onDismiss,
+                scrimColor = Palette.Deep.copy(alpha = 0.72f),
+            ) { panelModifier ->
                 Column(
-                    modifier = Modifier
+                    modifier = panelModifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 44.dp, bottom = 36.dp)
                         .width(430.dp)

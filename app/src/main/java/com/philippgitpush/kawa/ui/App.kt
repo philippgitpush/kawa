@@ -150,11 +150,13 @@ class SearchMemory {
     var focusKey: String? = null
     var lastRequestKey: String? = null
     val genreGrid = GridFocusController(LazyGridState(), columns = 3)
-    val resultGrid = GridFocusController(LazyGridState(), columns = SearchResultColumns)
+    val resultGrid = GridFocusController(LazyGridState(), columns = MinGridColumns)
 }
 
 object UiCache {
-    val feeds = HashMap<String, HomeFeed>()
+    data class CachedFeed(val fetchedAt: Long, val feed: HomeFeed)
+
+    val feeds = HashMap<String, CachedFeed>()
 
     /** Short-lived search/category results keyed by sourceId + requestKey. */
     val searchResults = HashMap<String, Pair<Long, MediaPage>>()
@@ -244,7 +246,7 @@ private fun resetProfileNavigationState() {
 @Composable
 fun KawaRoot() {
     StoreGate {
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().trackFocusInputMode()) {
             KawaRootContent()
             AppToastHost()
         }
@@ -351,10 +353,14 @@ private fun KawaRootContent() {
 
     // Stable callbacks keep the scaffold and screens skippable when unrelated root state changes.
     val openDetail: (MediaSummary) -> Unit = remember(stack) {
-        { item: MediaSummary -> stack.add(Route.Detail(item)) }
+        { item: MediaSummary ->
+            if (stack.isEmpty()) stack.add(Route.Detail(item))
+        }
     }
     val openPlayer: (Route.Player) -> Unit = remember(stack) {
-        { route: Route.Player -> stack.add(route) }
+        { route: Route.Player ->
+            if (stack.lastOrNull() !is Route.Player) stack.add(route)
+        }
     }
     val popRoute: () -> Unit = remember(stack) {
         { if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex) }
@@ -717,6 +723,8 @@ private fun NavRail(
             activeTab = activeTab,
             profile = profile,
             activeSourceId = activeSourceId,
+            expanded = expanded,
+            onExpandedChange = onExpandedChange,
             labelAlpha = labelAlpha,
             railWidth = width,
             homeTabFocus = homeTabFocus,
@@ -735,6 +743,8 @@ private fun NavRailContent(
     activeTab: Tab,
     profile: Profile,
     activeSourceId: String,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
     labelAlpha: State<Float>,
     railWidth: State<Dp>,
     homeTabFocus: FocusRequester,
@@ -748,6 +758,11 @@ private fun NavRailContent(
     val profileFocus = remember { FocusRequester() }
     val sourceFocus = remember { FocusRequester() }
     val sourceRevision = Sources.revision
+    val touchAction: (() -> Unit) -> () -> Unit = { action ->
+        {
+            if (expanded) action() else onExpandedChange(true)
+        }
+    }
     val activeSource = remember(activeSourceId, sourceRevision) {
         Sources.byId(activeSourceId)?.takeIf { Sources.isEnabled(it.id) } ?: Sources.enabled.firstOrNull()
     }
@@ -798,6 +813,7 @@ private fun NavRailContent(
                 railWidth = railWidth,
                 focusRequester = profileFocus,
                 onClick = onProfileClick,
+                touchClick = touchAction(onProfileClick),
             )
         }
         Spacer(Modifier.weight(1f))
@@ -810,6 +826,7 @@ private fun NavRailContent(
                 NavItem(
                     KawaIcons.Home, t("nav.home"), activeTab == Tab.HOME, labelAlpha, railWidth,
                     focusRequester = homeTabFocus,
+                    touchClick = touchAction({ onTab(Tab.HOME) }),
                 ) { onTab(Tab.HOME) }
             }
             Box(
@@ -820,6 +837,7 @@ private fun NavRailContent(
                 NavItem(
                     KawaIcons.Heart, t("nav.favorites"), activeTab == Tab.FAVORITES, labelAlpha, railWidth,
                     focusRequester = favoritesTabFocus,
+                    touchClick = touchAction({ onTab(Tab.FAVORITES) }),
                 ) { onTab(Tab.FAVORITES) }
             }
             Box(
@@ -830,6 +848,7 @@ private fun NavRailContent(
                 NavItem(
                     KawaIcons.Search, t("nav.search"), activeTab == Tab.SEARCH, labelAlpha, railWidth,
                     focusRequester = searchTabFocus,
+                    touchClick = touchAction({ onTab(Tab.SEARCH) }),
                 ) { onTab(Tab.SEARCH) }
             }
             Box(
@@ -840,6 +859,7 @@ private fun NavRailContent(
                 NavItem(
                     KawaIcons.Settings, t("nav.settings"), activeTab == Tab.SETTINGS, labelAlpha, railWidth,
                     focusRequester = settingsTabFocus,
+                    touchClick = touchAction({ onTab(Tab.SETTINGS) }),
                 ) { onTab(Tab.SETTINGS) }
             }
         }
@@ -857,6 +877,7 @@ private fun NavRailContent(
                     railWidth = railWidth,
                     focusRequester = sourceFocus,
                     onClick = onSourceClick,
+                    touchClick = touchAction(onSourceClick),
                 )
             }
         } else {
@@ -958,12 +979,14 @@ private fun ProfileNavItem(
     labelAlpha: State<Float>,
     railWidth: State<Dp>,
     focusRequester: FocusRequester? = null,
+    touchClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     TvClickable(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(52.dp),
         focusRequester = focusRequester,
+        touchClick = touchClick,
     ) { focused ->
         Row(
             modifier = Modifier
@@ -996,12 +1019,14 @@ private fun SourceBadge(
     labelAlpha: State<Float>,
     railWidth: State<Dp>,
     focusRequester: FocusRequester? = null,
+    touchClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     TvClickable(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(52.dp),
         focusRequester = focusRequester,
+        touchClick = touchClick,
     ) { focused ->
         Row(
             modifier = Modifier
@@ -1044,9 +1069,12 @@ private fun SourcePickerDialog(
     ) {
         ProvideKawaDensity {
             val colors = KawaTheme.colors
-            Box(Modifier.fillMaxSize().background(colors.window.copy(alpha = 0.72f))) {
+            ModalBackdrop(
+                onDismiss = onDismiss,
+                scrimColor = colors.window.copy(alpha = 0.72f),
+            ) { panelModifier ->
                 Column(
-                    modifier = Modifier
+                    modifier = panelModifier
                         .align(Alignment.BottomStart)
                         .padding(start = 100.dp, bottom = 34.dp)
                         .width(360.dp)
@@ -1108,12 +1136,14 @@ private fun NavItem(
     labelAlpha: State<Float>,
     railWidth: State<Dp>,
     focusRequester: FocusRequester? = null,
+    touchClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     TvClickable(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(52.dp),
         focusRequester = focusRequester,
+        touchClick = touchClick,
     ) { focused ->
         val colors = KawaTheme.colors
         Row(

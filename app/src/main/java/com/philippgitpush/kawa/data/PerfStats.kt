@@ -102,7 +102,12 @@ class PerfSampler(
     private var frameCount = 0
     private var lastFrameNanos = 0L
     private val refreshRate: Float = runCatching {
-        activity?.windowManager?.defaultDisplay?.refreshRate
+        activity?.let {
+            val display = it.window.decorView.display
+                ?: it.getSystemService(android.hardware.display.DisplayManager::class.java)
+                    ?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+            display?.refreshRate
+        }
     }.getOrNull()?.takeIf { it > 1f } ?: 60f
     private val jankThresholdNanos: Long =
         ((1_000_000_000f / refreshRate).toLong() * 1.5f).toLong()

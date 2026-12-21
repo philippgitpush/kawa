@@ -17,6 +17,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +52,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +73,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -78,6 +84,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.C
@@ -86,6 +93,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -147,7 +155,7 @@ private val PlayerControlsScrim = Brush.verticalGradient(
     1f to Palette.Deep.copy(alpha = 0.92f),
 )
 private val ScrubberShape = RoundedCornerShape(12.dp)
-private val LoadingChipShape = RoundedCornerShape(8.dp)
+
 private val ActionPillShape = RoundedCornerShape(10.dp)
 private val SettingsPanelShape = RoundedCornerShape(16.dp)
 private val MenuRowShape = RoundedCornerShape(8.dp)
@@ -162,6 +170,7 @@ private val UpNextScaleSpec = tween<Float>(120)
 private class PlaybackClock {
     var positionMs by mutableLongStateOf(0L)
     var durationMs by mutableLongStateOf(0L)
+    var previewPositionMs by mutableLongStateOf(-1L)
 }
 
 /** Play/pause state kept out of PlayerScreen's composition scope so toggles only redraw controls. */
@@ -349,6 +358,7 @@ fun PlayerScreen(
     var controlsVisible by remember { mutableStateOf(true) }
     val lastInteraction = remember { longArrayOf(System.currentTimeMillis()) }
     var controlsFocused by remember { mutableStateOf(false) }
+    var scrubbing by remember { mutableStateOf(false) }
     var skipFocused by remember { mutableStateOf(false) }
     var skipDismissFocused by remember { mutableStateOf(false) }
     var rootHasFocus by remember { mutableStateOf(false) }
@@ -479,6 +489,13 @@ fun PlayerScreen(
     fun currentProgressKey(): String =
         progressKey(source.id, route.media.id, currentSeasonNumber, currentEpisode?.number)
 
+    // During resolution ExoPlayer can still hold the previous episode, even after stop().
+    fun playbackId(): String = "${currentProgressKey()}|${currentEpisode?.id.orEmpty()}"
+
+    fun currentPlaybackPosition(): Long? = runCatching {
+        if (exo.currentMediaItem?.mediaId == playbackId()) exo.currentPosition.coerceAtLeast(0L) else null
+    }.getOrNull()
+
     suspend fun loadEpisodesFor(seasonId: String): List<EpisodeItem> {
         val key = route.media.sourceId + "|" + seasonId
         UiCache.episodes[key]?.let { return it }
@@ -565,7 +582,7 @@ fun PlayerScreen(
 
     fun saveProgressNow(frameOverride: String? = null) {
         if (phase !is Phase.Ready) return
-        val pos = runCatching { exo.currentPosition }.getOrDefault(0L)
+        val pos = currentPlaybackPosition() ?: return
         val durRaw = runCatching { exo.duration }.getOrDefault(0L)
         val dur = if (durRaw == C.TIME_UNSET) 0L else durRaw
         if (pos <= 1000) return
@@ -601,8 +618,18 @@ fun PlayerScreen(
         onBack()
     }
 
+    var resumeOnStart by remember(exo) { mutableStateOf(false) }
+    val positionRevision = remember(exo) { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        resumeOnStart = exo.playWhenReady && exo.playbackState != Player.STATE_ENDED
+        exo.pause()
         runCatching { saveProgressNow() }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        if (resumeOnStart) {
+            resumeOnStart = false
+            if (playbackError == null && exo.playbackState != Player.STATE_ENDED) exo.play()
+        }
     }
 
     fun seekBy(deltaMs: Long) {
@@ -613,6 +640,16 @@ fun PlayerScreen(
         exo.seekTo(clamped)
         clock.positionMs = clamped
         controlsVisible = true
+    }
+
+    fun seekTo(targetMs: Long) {
+        if (phase !is Phase.Ready) return
+        val dur = runCatching { exo.duration }.getOrDefault(0L).let { if (it == C.TIME_UNSET) 0L else it }
+        val clamped = if (dur > 0) targetMs.coerceIn(0L, dur) else targetMs.coerceAtLeast(0L)
+        exo.seekTo(clamped)
+        clock.positionMs = clamped
+        controlsVisible = true
+        lastInteraction[0] = System.currentTimeMillis()
     }
 
     fun togglePlay() {
@@ -706,7 +743,7 @@ fun PlayerScreen(
             if (!headers.containsKey("User-Agent")) headers["User-Agent"] = Net.UA
             val dsf = OkHttpDataSource.Factory(Net.hostClient)
                 .setDefaultRequestProperties(headers)
-            val builder = MediaItem.Builder().setUri(stream.url)
+            val builder = MediaItem.Builder().setMediaId(playbackId()).setUri(stream.url)
             if (stream.isHls) builder.setMimeType("application/x-mpegURL")
             if (stream.subtitles.isNotEmpty()) {
                 val subs = stream.subtitles.map { sub ->
@@ -731,6 +768,8 @@ fun PlayerScreen(
             } else {
                 ProgressiveMediaSource.Factory(dsf).createMediaSource(item)
             }
+            // Reused decoders can retain the previous stream's output dimensions.
+            if (exo.playbackState != Player.STATE_IDLE) exo.stop()
             exo.setMediaSource(mediaSource, atMs.coerceAtLeast(0L))
             textDisabled = true
             exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
@@ -738,7 +777,8 @@ fun PlayerScreen(
                 .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                 .build()
             exo.prepare()
-            exo.playWhenReady = true
+            resumeOnStart = !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            exo.playWhenReady = !resumeOnStart
             true
         }.getOrElse {
             android.util.Log.i("KawaPlay", "startPlayback failed: ${it.message}")
@@ -756,7 +796,7 @@ fun PlayerScreen(
         Store.lastProvider = server.provider.substringBefore(" (").trim()
         Store.lastLanguageKind = server.languageKind
         Store.lastLanguageLabel = server.languageLabel
-        startAtMs = runCatching { exo.currentPosition }.getOrDefault(0L).coerceAtLeast(0L)
+        currentPlaybackPosition()?.let { startAtMs = it }
         clearOverlays(resetSkipDismissed = true)
         pendingEpisodeTarget = null
         controlsVisible = false
@@ -789,12 +829,12 @@ fun PlayerScreen(
             if (candidate.playUrl in newTried) continue
             if (next == null) {
                 next = candidate
-            } else if (candidate.languageLabel == preferredLang && next?.languageLabel != preferredLang) {
+            } else if (candidate.languageLabel == preferredLang && next.languageLabel != preferredLang) {
                 next = candidate
             }
         }
-        val pos = runCatching { exo.currentPosition }.getOrDefault(0L)
-        if (pos > 1500L) startAtMs = pos
+        val pos = currentPlaybackPosition()
+        if (pos != null && pos > 1500L) startAtMs = pos
         runCatching { exo.stop() }
         playbackError = null
         activeCaptcha?.let { CaptchaBroker.markFailed(it.id, reason) }
@@ -1007,6 +1047,13 @@ fun PlayerScreen(
 
     DisposableEffect(exo) {
         val listener = object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (events.contains(Player.EVENT_POSITION_DISCONTINUITY) ||
+                    events.contains(Player.EVENT_TIMELINE_CHANGED) ||
+                    events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)
+                ) positionRevision.intValue++
+            }
+
             override fun onIsPlayingChanged(playing: Boolean) {
                 if (ui.isPlaying != playing) ui.isPlaying = playing
             }
@@ -1052,6 +1099,7 @@ fun PlayerScreen(
         val silentProbe = retryingCaptcha && captchaSilentProbe
         captchaSilentProbe = false
         if (!retryingCaptcha) {
+            resumeOnStart = false
             runCatching { exo.pause() }
             phase = Phase.Resolving
         }
@@ -1180,22 +1228,17 @@ fun PlayerScreen(
     }
 
     // Only poll the player clock while the scrubber is actually on screen and the app is resumed.
-    LaunchedEffect(phase, controlsVisible, menuOpen, lifecycleOwner) {
+    LaunchedEffect(phase, controlsVisible, menuOpen, lifecycleOwner, ui.isPlaying, positionRevision.intValue) {
         if (phase !is Phase.Ready || !controlsVisible || menuOpen) return@LaunchedEffect
-        while (true) {
-            if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                delay(500)
-                continue
-            }
-            try {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
                 val pos = exo.currentPosition.coerceAtLeast(0L)
                 if (clock.positionMs != pos) clock.positionMs = pos
                 val d = exo.duration
                 if (d > 0 && d != C.TIME_UNSET && clock.durationMs != d) clock.durationMs = d
-            } catch (_: Throwable) {
-                // Player may be released while the effect is cancelling.
+                if (!exo.isPlaying) break
+                delay(400)
             }
-            delay(400)
         }
     }
 
@@ -1220,10 +1263,12 @@ fun PlayerScreen(
             val playing = runCatching { exo.isPlaying }.getOrDefault(false)
             val hasVideo = runCatching { exo.videoSize.width > 0 && exo.videoSize.height > 0 }.getOrDefault(false)
             if (!playing || !hasVideo) continue
+            val id = playbackId()
+            if (exo.currentMediaItem?.mediaId != id) continue
             val key = currentProgressKey()
             val file = Store.frameFile(Store.activeProfileId, key)
             val saved = captureVideoFrame(playerViewRef[0], file)
-            if (saved != null) {
+            if (saved != null && playbackId() == id && exo.currentMediaItem?.mediaId == id) {
                 framePath = saved
                 saveProgressNow(saved)
             }
@@ -1232,8 +1277,8 @@ fun PlayerScreen(
 
     // Hide the controls after a period without any remote input. Focusing a control does not
     // count as activity by itself: on TV focus always sits on a control while controls are open.
-    LaunchedEffect(controlsVisible, menuOpen, phase) {
-        if (!controlsVisible || menuOpen || phase !is Phase.Ready) return@LaunchedEffect
+    LaunchedEffect(controlsVisible, menuOpen, phase, scrubbing) {
+        if (!controlsVisible || menuOpen || phase !is Phase.Ready || scrubbing) return@LaunchedEffect
         while (true) {
             if (!ui.isPlaying) {
                 delay(250)
@@ -1363,17 +1408,19 @@ fun PlayerScreen(
     }
 
     // Drives the skip button, the up-next card and their countdowns while an episode is playing.
-    LaunchedEffect(phase, currentEpisode?.id, currentSeasonId) {
-        if (phase !is Phase.Ready) return@LaunchedEffect
+    LaunchedEffect(
+        phase, currentEpisode?.id, currentSeasonId, lifecycleOwner, ui.isPlaying, ended,
+        positionRevision.intValue, skipSegments, SkipIntroPrefs.enabled.value, menuOpen,
+        upNextVisible, upNextPendingShow, upNextTarget, upNextCancelled, skipDismissedId,
+    ) {
+        if (phase !is Phase.Ready || ended) return@LaunchedEffect
         val leadMs = 15_000L
         val creditsGraceMs = 10_000L
-        while (true) {
-            delay(400)
-            if (ended) continue
+        fun refreshOverlays() {
             val pos = runCatching { exo.currentPosition }.getOrDefault(0L)
             val durRaw = runCatching { exo.duration }.getOrDefault(0L)
             val dur = if (durRaw == C.TIME_UNSET) 0L else durRaw
-            if (dur <= 0L) continue
+            if (dur <= 0L) return
 
             val skipActive: SkipSegment? =
                 if (SkipIntroPrefs.enabled.value && skipSegments.isNotEmpty() && pos > 1000L) {
@@ -1403,9 +1450,7 @@ fun PlayerScreen(
                         restoreFocusAfterOverlay(force = true)
                     }
                 }
-            } else if (skipActive != null &&
-                (activeSkipSegment?.id != skipActive.id || !skipOverlayVisible)
-            ) {
+            } else if (activeSkipSegment?.id != skipActive.id || !skipOverlayVisible) {
                 activeSkipSegment = skipActive
                 skipOverlayVisible = true
             }
@@ -1437,7 +1482,7 @@ fun PlayerScreen(
                             val seconds = ((remainingToNext + 999L) / 1000L).toInt().coerceIn(0, 99)
                             if (upNextSeconds.intValue != seconds) upNextSeconds.intValue = seconds
                         }
-                        if (upNextAutoStartAtMs < dur - 500L && pos >= upNextAutoStartAtMs - 250L) {
+                        if (exo.isPlaying && upNextAutoStartAtMs < dur - 500L && pos >= upNextAutoStartAtMs - 250L) {
                             val next = upNextTarget
                             if (next != null) startEpisode(next)
                         }
@@ -1452,6 +1497,13 @@ fun PlayerScreen(
                     }
                     scope.launch { prepareUpNext(autoStartAt) }
                 }
+            }
+        }
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (!ended) {
+                refreshOverlays()
+                if (!exo.isPlaying) break
+                delay(400)
             }
         }
     }
@@ -1609,12 +1661,26 @@ fun PlayerScreen(
                     }
                 }
             }
+            .then(
+                if (rootFocusEnabled) {
+                    Modifier.pointerInput(Unit) {
+                        detectTapGestures {
+                            if (phase !is Phase.Ready || menuOpen || upNextVisible ||
+                                skipOverlayVisible || nextLoading || controlsVisible
+                            ) return@detectTapGestures
+                            lastInteraction[0] = System.currentTimeMillis()
+                            openControlsAndFocus(playPauseFocus)
+                        }
+                    }
+                } else Modifier
+            )
             .focusable(enabled = rootFocusEnabled),
     ) {
         PlayerSurface(exo = exo, playerViewRef = playerViewRef)
 
         when (val p = phase) {
             is Phase.Resolving -> LoadingBox(
+                showBackdrop = true,
                 label = if (triedKeys.isEmpty()) t("stream.loading") else t(
                     "player.trying_other_stream",
                     currentServer.provider
@@ -1622,6 +1688,7 @@ fun PlayerScreen(
             )
 
             is Phase.Error -> ErrorBox(
+                showBackdrop = true,
                 message = p.message,
                 onRetry = {
                     requestTick++
@@ -1637,13 +1704,11 @@ fun PlayerScreen(
                 if (nextLoading) {
                     Box(
                         Modifier.align(Alignment.Center)
-                            .clip(LoadingChipShape)
-                            .background(Palette.Deep.copy(alpha = 0.8f))
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            .messageBackdrop(),
                     ) {
                         Text(
                             text = t("player.next_episode_loading"),
-                            color = Palette.Secondary,
+                            color = Palette.Text,
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
@@ -1677,6 +1742,7 @@ fun PlayerScreen(
                             server,
                             languages,
                             audioTracks,
+                            textTracks,
                             selectedAudioLabel,
                             selectedTextLabel,
                             I18n.effectiveLanguage
@@ -1691,26 +1757,33 @@ fun PlayerScreen(
                                     }
                                     add(PlayerAction(label, "lang", KawaIcons.Language))
                                 }
-                                add(
-                                    PlayerAction(
-                                        selectedTextLabel ?: t("common.subtitles"),
-                                        "sub",
-                                        KawaIcons.Subtitles
+                                if (textTracks.isNotEmpty()) {
+                                    add(
+                                        PlayerAction(
+                                            selectedTextLabel ?: t("common.subtitles"),
+                                            "sub",
+                                            KawaIcons.Subtitles
+                                        )
                                     )
-                                )
+                                }
                             }
                         }
                     val onTogglePlay: () -> Unit = remember { { togglePlay() } }
                     val onSeekBack: () -> Unit = remember { { seekBy(-10_000) } }
                     val onSeekForward: () -> Unit = remember { { seekBy(10_000) } }
+                    val onSeekTo: (Long) -> Unit = remember { { seekTo(it) } }
+                    val onScrubbingChanged: (Boolean) -> Unit = remember { { scrubbing = it } }
                     val onPrevEpisode: () -> Unit = remember { { prevEpisodeTarget?.let { startEpisode(it) } } }
                     val onNextEpisode: () -> Unit = remember { { nextEpisodeTarget?.let { startEpisode(it) } } }
-                    val onOpenSection: (String) -> Unit = remember {
+                    val hasTextTracks = textTracks.isNotEmpty()
+                    val onOpenSection: (String) -> Unit = remember(hasTextTracks) {
                         { section ->
-                            controlsVisible = true
-                            lastInteraction[0] = System.currentTimeMillis()
-                            menuSection = section
-                            menuOpen = true
+                            if (section != "sub" || hasTextTracks) {
+                                controlsVisible = true
+                                lastInteraction[0] = System.currentTimeMillis()
+                                menuSection = section
+                                menuOpen = true
+                            }
                         }
                     }
                     val controlsSkip = activeSkipSegment?.takeIf { skipOverlayVisible }
@@ -1723,6 +1796,8 @@ fun PlayerScreen(
                         onTogglePlay = onTogglePlay,
                         onSeekBack = onSeekBack,
                         onSeekForward = onSeekForward,
+                        onSeekTo = onSeekTo,
+                        onScrubbingChanged = onScrubbingChanged,
                         onPrevEpisode = onPrevEpisode,
                         onNextEpisode = onNextEpisode,
                         prevEpisodeEnabled = prevEpisodeTarget != null,
@@ -1769,7 +1844,6 @@ fun PlayerScreen(
                 val nextEp = nextTarget?.episode
                 if (upNextVisible && nextTarget != null && nextEp != null) {
                     UpNextOverlay(
-                        mediaTitle = route.media.title,
                         seasonNumber = nextTarget.seasonNumber ?: currentSeasonNumber,
                         episode = nextEp,
                         thumbnail = upNextThumb ?: route.media.banner ?: route.media.poster,
@@ -1915,30 +1989,49 @@ private fun NoStreamScreen(
     }
 }
 
+private const val MAX_THUMBNAIL_BYTES = 5 * 1024 * 1024
+
 internal suspend fun downloadThumbnail(url: String, outFile: File): String? = withContext(Dispatchers.IO) {
-    runCatching {
-        val request = Request.Builder().url(url).header("User-Agent", Net.UA).build()
-        Net.client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return@use null
-            val bytes = response.body?.bytes() ?: return@use null
-            if (bytes.isEmpty()) return@use null
-            outFile.parentFile?.mkdirs()
-            val tmp = File(outFile.parentFile, outFile.name + ".tmp")
-            try {
-                FileOutputStream(tmp).use { it.write(bytes) }
-                if (outFile.exists()) outFile.delete()
-                if (!tmp.renameTo(outFile)) {
-                    tmp.copyTo(outFile, overwrite = true)
+    suspendCancellableCoroutine<String?> { cont ->
+        val saved = try {
+            val request = Request.Builder().url(url).header("User-Agent", Net.UA).build()
+            val call = Net.client.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.execute().use download@{ response ->
+                if (!response.isSuccessful || !cont.isActive) return@download null
+                val body = response.body ?: return@download null
+                if (body.contentLength() > MAX_THUMBNAIL_BYTES) return@download null
+                val dir = outFile.absoluteFile.parentFile ?: return@download null
+                dir.mkdirs()
+                val tmp = File.createTempFile("thumb-", ".tmp", dir)
+                try {
+                    val input = body.byteStream()
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    var total = 0
+                    FileOutputStream(tmp).use { output ->
+                        while (cont.isActive) {
+                            val remaining = MAX_THUMBNAIL_BYTES - total
+                            val n = input.read(buffer, 0, minOf(buffer.size, remaining + 1))
+                            if (n < 0) break
+                            if (n > remaining) return@download null
+                            output.write(buffer, 0, n)
+                            total += n
+                        }
+                    }
+                    if (total == 0 || !cont.isActive || !tmp.renameTo(outFile)) return@download null
+                    outFile.absolutePath
+                } finally {
                     tmp.delete()
                 }
-                outFile.absolutePath
-            } catch (_: Throwable) {
-                runCatching { tmp.delete() }
-                null
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
         }
-    }.getOrNull()
-}?.takeIf { path -> File(path).let { it.exists() && it.length() > 0L } }
+        cont.resume(saved)
+    }
+}
 
 private suspend fun captureVideoFrame(view: PlayerView?, outFile: File): String? {
     val surface = (view?.videoSurfaceView as? SurfaceView) ?: return null
@@ -2067,10 +2160,8 @@ private fun buildMenuEntries(
         }
     }
     val text = collectTracks(trackState, C.TRACK_TYPE_TEXT)
-    add(MenuEntry("h_sub", t("common.subtitles"), header = true))
-    if (text.isEmpty()) {
-        add(MenuEntry("sub_none", t("player.no_subtitles"), onClick = { }))
-    } else {
+    if (text.isNotEmpty()) {
+        add(MenuEntry("h_sub", t("common.subtitles"), header = true))
         val anySelected = text.any { it.selected } && !textDisabled
         add(MenuEntry("sub_off", t("common.off"), selected = !anySelected, onClick = { onSelectText(null) }))
         text.forEach { choice ->
@@ -2096,6 +2187,8 @@ private fun PlayerControls(
     onTogglePlay: () -> Unit,
     onSeekBack: () -> Unit,
     onSeekForward: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onScrubbingChanged: (Boolean) -> Unit,
     onPrevEpisode: () -> Unit,
     onNextEpisode: () -> Unit,
     prevEpisodeEnabled: Boolean,
@@ -2342,6 +2435,8 @@ private fun PlayerControls(
                 skipSegments = skipSegments,
                 onSeekBack = onSeekBack,
                 onSeekForward = onSeekForward,
+                onSeekTo = onSeekTo,
+                onScrubbingChanged = onScrubbingChanged,
                 onTogglePlay = onTogglePlay,
                 onFocusActions = onFocusActions,
                 scrubberFocus = scrubberFocus,
@@ -2404,6 +2499,8 @@ private fun PlayerScrubber(
     skipSegments: List<SkipSegment>,
     onSeekBack: () -> Unit,
     onSeekForward: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onScrubbingChanged: (Boolean) -> Unit,
     onTogglePlay: () -> Unit,
     onFocusActions: () -> Unit,
     scrubberFocus: FocusRequester,
@@ -2411,6 +2508,8 @@ private fun PlayerScrubber(
     skipFocus: FocusRequester?,
 ) {
     val durationMs = clock.durationMs
+    val currentOnSeekTo = rememberUpdatedState(onSeekTo)
+    val currentOnScrubbingChanged = rememberUpdatedState(onScrubbingChanged)
     var scrubberFocused by remember { mutableStateOf(false) }
     var canvasWidthPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
@@ -2435,6 +2534,7 @@ private fun PlayerScrubber(
             }
             .onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                FocusInputMode.onTvKey()
                 when (event.key) {
                     Key.DirectionLeft -> {
                         onSeekBack(); true
@@ -2464,6 +2564,47 @@ private fun PlayerScrubber(
                 }
             }
             .focusable()
+            .pointerInput(durationMs) {
+                if (durationMs <= 0L) return@pointerInput
+                val inset = 16.dp.toPx()
+                fun timeAt(x: Float): Long {
+                    val span = (size.width - inset * 2f).coerceAtLeast(1f)
+                    val fraction = ((x - inset) / span).coerceIn(0f, 1f)
+                    return (fraction * durationMs).toLong()
+                }
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    currentOnScrubbingChanged.value(true)
+                    var target = timeAt(down.position.x)
+                    clock.previewPositionMs = target
+                    try {
+                        val completed = drag(down.id) { change ->
+                            val next = timeAt(change.position.x)
+                            if (next != target) {
+                                target = next
+                                clock.previewPositionMs = target
+                            }
+                            change.consume()
+                        }
+                        if (completed) {
+                            val up = currentEvent.changes.firstOrNull { it.id == down.id }
+                                ?: currentEvent.changes.firstOrNull()
+                            if (up != null) {
+                                val next = timeAt(up.position.x)
+                                if (next != target) {
+                                    target = next
+                                    clock.previewPositionMs = target
+                                }
+                            }
+                            currentOnSeekTo.value(target)
+                        }
+                    } finally {
+                        clock.previewPositionMs = -1L
+                        currentOnScrubbingChanged.value(false)
+                    }
+                }
+            }
             .clip(ScrubberShape)
             .padding(vertical = 4.dp),
     ) {
@@ -2476,7 +2617,8 @@ private fun PlayerScrubber(
                 },
         ) {
             // Draw-only state reads: clock ticks redraw the scrubber without recomposing it.
-            val positionMs = clock.positionMs
+            val previewPositionMs = clock.previewPositionMs
+            val positionMs = if (previewPositionMs >= 0L) previewPositionMs else clock.positionMs
             val dur = clock.durationMs
             val fraction = if (dur > 0L) (positionMs.toFloat() / dur).coerceIn(0f, 1f) else 0f
             val stroke = (if (scrubberFocused) 5.dp else 4.dp).toPx()
@@ -2559,7 +2701,12 @@ private fun ScrubberTimeText(
 ) {
     val seconds = remember(clock, position) {
         derivedStateOf {
-            if (position) clock.positionMs / 1000L else clock.durationMs / 1000L
+            if (position) {
+                val preview = clock.previewPositionMs
+                (if (preview >= 0L) preview else clock.positionMs) / 1000L
+            } else {
+                clock.durationMs / 1000L
+            }
         }
     }
     Text(
@@ -2866,7 +3013,6 @@ private fun UpNextCountdownText(
 
 @Composable
 private fun UpNextOverlay(
-    mediaTitle: String,
     seasonNumber: Int?,
     episode: EpisodeItem,
     thumbnail: String?,
@@ -2877,12 +3023,15 @@ private fun UpNextOverlay(
     cancelFocus: FocusRequester,
 ) {
     val shape = UpNextCardShape
-    val episodeLine = remember(episode.number, episode.title, seasonNumber, I18n.effectiveLanguage) {
-        buildString {
-            val season = seasonNumber
-            if (season != null && season > 0) append(t("player.up_next_season_prefix", season))
-            append(t("player.up_next_episode_prefix", episode.number))
-            if (episode.title.isNotBlank()) append(" · ${episode.title}")
+    val heading = remember(episode.number, episode.title, I18n.effectiveLanguage) {
+        episode.title.ifBlank { t("media.episode", episode.number) }
+    }
+    val episodeLine = remember(episode.number, seasonNumber, I18n.effectiveLanguage) {
+        val season = seasonNumber
+        if (season != null && season > 0) {
+            t("media.season_episode", season, episode.number)
+        } else {
+            t("media.episode", episode.number)
         }
     }
     Box(
@@ -2938,16 +3087,16 @@ private fun UpNextOverlay(
                     ) {
                         CoverImage(
                             model = thumbnail,
-                            contentDescription = episode.title,
+                            contentDescription = heading,
                             modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
                             iconSize = 36.dp,
                         )
                         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                             Text(
-                                text = mediaTitle,
+                                text = heading,
                                 color = Palette.Text,
                                 style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Spacer(Modifier.height(4.dp))
@@ -2955,7 +3104,7 @@ private fun UpNextOverlay(
                                 text = episodeLine,
                                 color = Palette.Secondary,
                                 style = MaterialTheme.typography.bodySmall,
-                                maxLines = 2,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }

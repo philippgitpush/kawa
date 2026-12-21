@@ -118,7 +118,9 @@ enum class DetailStage { OVERVIEW, EPISODES }
  */
 private class DetailMemoryState {
     var seasonId: String? = null
+    var focusedSeasonId: String? = null
     var focusedEpisodeId: String? = null
+    val focusedEpisodeBySeason = HashMap<String, String>()
     val episodeListState = LazyListState()
     val seasonListState = LazyListState()
 }
@@ -207,6 +209,7 @@ fun DetailScreen(
     var focusEpisodeId by remember { mutableStateOf<String?>(null) }
     var restoreEpisodeFocus by remember { mutableStateOf(false) }
     var focusOnSeasonRail by remember { mutableStateOf(false) }
+    var seasonResetPending by remember { mutableStateOf(false) }
     var episodeThumbs by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
     var episodeThumbsLoading by remember { mutableStateOf(false) }
     var watchedRevision by remember { mutableStateOf(0) }
@@ -419,6 +422,88 @@ fun DetailScreen(
         return focusSeason(selected, attempts)
     }
 
+    fun rememberFocusedEpisode(episodeId: String) {
+        memory.focusedEpisodeId = episodeId
+        selectedSeasonId?.let { memory.focusedEpisodeBySeason[it] = episodeId }
+    }
+
+    fun seasonStartEpisodeIndex(seasonNumber: Int?): Int {
+        if (episodes.isEmpty()) return 0
+        var bestIndex = -1
+        var bestAt = Long.MIN_VALUE
+        episodes.forEachIndexed { index, ep ->
+            val entry = Store.getProgress(progressKey(item.sourceId, item.id, seasonNumber, ep.number))
+            if (entry != null && entry.updatedAt > bestAt) {
+                bestAt = entry.updatedAt
+                bestIndex = index
+            }
+        }
+        return if (bestIndex >= 0) bestIndex else 0
+    }
+
+    fun focusEpisodeListFromSeasons() {
+        val count = episodes.size
+        if (count <= 0) return
+        val seasonId = selectedSeasonId
+        val rememberedId = seasonId?.let { memory.focusedEpisodeBySeason[it] }
+            ?: memory.focusedEpisodeId
+        val rememberedIndex = rememberedId?.let { id -> episodes.indexOfFirst { it.id == id } } ?: -1
+        val target = if (rememberedIndex >= 0) {
+            rememberedIndex
+        } else {
+            val seasonNumber = details?.seasons?.firstOrNull { it.id == seasonId }?.number
+            seasonStartEpisodeIndex(seasonNumber)
+        }
+        episodeController.cancelNavigation()
+        focusOnSeasonRail = false
+        scope.launch { episodeController.focusIndex(target) }
+    }
+
+    fun focusSeasonsFromEpisodes() {
+        val d = details ?: return
+        val count = d.seasons.size
+        if (count <= 0) return
+        val targetId = memory.focusedSeasonId ?: selectedSeasonId
+        val rememberedIndex = targetId?.let { id -> d.seasons.indexOfFirst { it.id == id } } ?: -1
+        val target = if (rememberedIndex >= 0) {
+            rememberedIndex
+        } else {
+            seasonController.currentIndex.coerceIn(0, count - 1)
+        }
+        episodeController.cancelNavigation()
+        focusOnSeasonRail = true
+        scope.launch { seasonController.focusIndex(target) }
+    }
+
+    LaunchedEffect(
+        seasonResetPending,
+        episodes,
+        episodesLoading,
+        episodesError,
+        episodesSeasonId,
+        selectedSeasonId,
+        details
+    ) {
+        if (!seasonResetPending) return@LaunchedEffect
+        val d = details ?: return@LaunchedEffect
+        if (d.isMovie) return@LaunchedEffect
+        val seasonId = selectedSeasonId ?: return@LaunchedEffect
+        if (episodesLoading || episodesError != null || episodesSeasonId != seasonId || episodes.isEmpty()) {
+            return@LaunchedEffect
+        }
+        val seasonNumber = d.seasons.firstOrNull { it.id == seasonId }?.number
+        val targetIndex = seasonStartEpisodeIndex(seasonNumber)
+        val target = episodes.getOrNull(targetIndex) ?: return@LaunchedEffect
+        memory.focusedEpisodeBySeason[seasonId] = target.id
+        episodeController.onItemFocused(targetIndex)
+        withFrameNanos { }
+        try {
+            episodeListState.scrollToItem(targetIndex)
+        } catch (_: Throwable) {
+        }
+        seasonResetPending = false
+    }
+
     fun reloadEpisodes() {
         episodesLoading = true
         episodesError = null
@@ -426,7 +511,13 @@ fun DetailScreen(
         episodesReload++
     }
 
-    val episodeKeyModifier = remember(episodeController, scope) {
+    rememberTouchScrollFocus(episodeListState) { index ->
+        if (episodes.isNotEmpty()) {
+            episodeController.focusVisible(index.coerceIn(0, episodes.lastIndex))
+        }
+    }
+
+    val episodeKeyModifier = remember(episodeController, seasonController, scope) {
         Modifier.directionKeyHandlerWithRepeat { key, repeat ->
             val count = episodeController.itemCount
             if (count <= 0) return@directionKeyHandlerWithRepeat true
@@ -442,9 +533,19 @@ fun DetailScreen(
                     true
                 }
 
-                Key.DirectionLeft, Key.DirectionRight -> {
+                Key.DirectionLeft -> {
+                    if (details?.seasons?.isNotEmpty() == true) {
+                        if (repeat == 0) focusSeasonsFromEpisodes()
+                        true
+                    } else {
+                        episodeController.cancelNavigation()
+                        repeat > 0
+                    }
+                }
+
+                Key.DirectionRight -> {
                     episodeController.cancelNavigation()
-                    repeat > 0
+                    true
                 }
 
                 else -> false
@@ -492,7 +593,7 @@ fun DetailScreen(
                 if (target != null && focusEpisode(target)) {
                     focusEpisodeId = target
                     didInitialFocus = true
-                    memory.focusedEpisodeId = target
+                    rememberFocusedEpisode(target)
                     restoreEpisodeFocus = false
                     focusOnSeasonRail = false
                 }
@@ -576,7 +677,7 @@ fun DetailScreen(
         } else null
         val promote = continueBefore != null && entries.any { it.key == continueBefore.key }
         val previousBackup = if (promote) {
-            val previous = continueBefore?.thumbnailPath?.let { File(it) }
+            val previous = continueBefore.thumbnailPath?.let { File(it) }
                 ?.takeIf { it.exists() && it.length() > 0L }
             previous?.let { file ->
                 runCatching {
@@ -791,10 +892,12 @@ fun DetailScreen(
 
         when {
             loading && details == null -> LoadingBox(
+                showBackdrop = !backdrop.isNullOrBlank(),
                 modifier = Modifier.focusRequester(pageAnchorFocus).focusable(),
             )
 
             details == null && error != null -> ErrorBox(
+                showBackdrop = !backdrop.isNullOrBlank(),
                 message = error ?: "",
                 onRetry = { reloadKey++ },
                 onBack = onBack,
@@ -954,9 +1057,11 @@ fun DetailScreen(
                                     selectedId = selectedSeasonId,
                                     listState = seasonListState,
                                     controller = seasonController,
-                                    onItemFocused = { _ ->
+                                    onItemFocused = { seasonId ->
                                         focusOnSeasonRail = true
+                                        memory.focusedSeasonId = seasonId
                                     },
+                                    onFocusRight = { focusEpisodeListFromSeasons() },
                                     onSelect = { season ->
                                         if (selectedSeasonId != season.id) {
                                             selectedSeasonId = season.id
@@ -968,6 +1073,7 @@ fun DetailScreen(
                                             focusEpisodeId = null
                                             // The season row stays focused: no focus is left on a disposed episode row.
                                         }
+                                        seasonResetPending = true
                                     },
                                     modifier = Modifier.width(DetailRailWidth).fillMaxHeight(),
                                 )
@@ -979,6 +1085,7 @@ fun DetailScreen(
                                         (episodesSeasonId != selectedSeasonId && episodes.isEmpty())
                                 when {
                                     episodesResolving -> LoadingBox(
+                                        showBackdrop = !backdrop.isNullOrBlank(),
                                         label = t("detail.loading_episodes"),
                                         modifier = if (d.seasons.isEmpty()) {
                                             Modifier.focusRequester(listAnchorFocus).focusable()
@@ -988,6 +1095,7 @@ fun DetailScreen(
                                     )
 
                                     episodesError != null -> ErrorBox(
+                                        showBackdrop = !backdrop.isNullOrBlank(),
                                         message = episodesError ?: "",
                                         onRetry = { reloadEpisodes() },
                                     )
@@ -1066,7 +1174,7 @@ fun DetailScreen(
                                                             if (focused) {
                                                                 episodeController.onItemFocused(index)
                                                                 focusOnSeasonRail = false
-                                                                memory.focusedEpisodeId = ep.id
+                                                                rememberFocusedEpisode(ep.id)
                                                             }
                                                         },
                                                         focusRequester = episodeController.requester(index),
@@ -1205,40 +1313,29 @@ private fun Modifier.scrollSoftEdgeFade(
             val topFull = top.toPx().coerceAtLeast(0f)
             val bottomFull = bottom.toPx().coerceAtLeast(0f)
             val transparent = Color.Black.copy(alpha = 0f)
-            val brushes = arrayOfNulls<Brush>(4)
-            fun brushFor(flags: Int): Brush? {
-                brushes[flags]?.let { return it }
-                var topPx = if (flags and 1 != 0) topFull else 0f
-                var bottomPx = if (flags and 2 != 0) bottomFull else 0f
-                if (topPx + bottomPx <= 0f) return null
-                if (topPx + bottomPx > h) {
-                    val k = h / (topPx + bottomPx)
-                    topPx *= k
-                    bottomPx *= k
-                }
-                val stops = ArrayList<Pair<Float, Color>>(4)
-                if (topPx > 0f) {
-                    stops += 0f to transparent
-                    stops += (topPx / h) to Color.Black
-                } else {
-                    stops += 0f to Color.Black
-                }
-                if (bottomPx > 0f) {
-                    stops += ((h - bottomPx) / h) to Color.Black
-                    stops += 1f to transparent
-                } else {
-                    stops += 1f to Color.Black
-                }
-                return Brush.verticalGradient(*stops.toTypedArray()).also { brushes[flags] = it }
-            }
+            val topPx = if (topFull > 0f && topActive()) topFull else 0f
+            val bottomPx = if (bottomFull > 0f && bottomActive()) bottomFull else 0f
+            val scale = if (topPx + bottomPx > h) h / (topPx + bottomPx) else 1f
+            val topHeight = topPx * scale
+            val bottomHeight = bottomPx * scale
+            val bottomY = h - bottomHeight
+            val topBrush = if (topHeight > 0f) Brush.verticalGradient(
+                listOf(transparent, Color.Black), endY = topHeight,
+            ) else null
+            val bottomBrush = if (bottomHeight > 0f) Brush.verticalGradient(
+                listOf(Color.Black, transparent), startY = bottomY, endY = h,
+            ) else null
             onDrawWithContent {
                 drawContent()
                 if (h <= 1f) return@onDrawWithContent
-                val flags = (if (top > 0.dp && topActive()) 1 else 0) or
-                        (if (bottom > 0.dp && bottomActive()) 2 else 0)
-                if (flags == 0) return@onDrawWithContent
-                val brush = brushFor(flags) ?: return@onDrawWithContent
-                drawRect(brush = brush, blendMode = BlendMode.DstIn)
+                // The center is fully opaque, so only the edge strips need blending.
+                if (topBrush != null) drawRect(
+                    brush = topBrush, size = size.copy(height = topHeight), blendMode = BlendMode.DstIn,
+                )
+                if (bottomBrush != null) drawRect(
+                    brush = bottomBrush, topLeft = androidx.compose.ui.geometry.Offset(0f, bottomY),
+                    size = size.copy(height = bottomHeight), blendMode = BlendMode.DstIn,
+                )
             }
         }
 }
@@ -1561,9 +1658,15 @@ private fun SeasonRail(
     modifier: Modifier = Modifier,
     onItemFocused: (String) -> Unit = {},
     onFocusUpFromFirst: (() -> Unit)? = null,
+    onFocusRight: (() -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
-    val keyModifier = remember(controller, scope, onFocusUpFromFirst) {
+    rememberTouchScrollFocus(listState) { index ->
+        if (seasons.isNotEmpty()) {
+            controller.focusVisible(index.coerceIn(0, seasons.lastIndex))
+        }
+    }
+    val keyModifier = remember(controller, scope, onFocusUpFromFirst, onFocusRight) {
         Modifier.directionKeyHandlerWithRepeat { key, repeat ->
             val count = controller.itemCount
             if (count <= 0) return@directionKeyHandlerWithRepeat true
@@ -1583,9 +1686,19 @@ private fun SeasonRail(
                     true
                 }
 
-                Key.DirectionLeft, Key.DirectionRight -> {
+                Key.DirectionLeft -> {
                     controller.cancelNavigation()
                     repeat > 0
+                }
+
+                Key.DirectionRight -> {
+                    if (onFocusRight != null) {
+                        if (repeat == 0) onFocusRight.invoke()
+                        true
+                    } else {
+                        controller.cancelNavigation()
+                        repeat > 0
+                    }
                 }
 
                 else -> false
@@ -1941,21 +2054,20 @@ private fun EpisodeActionMenu(
                     requestFocusRetry(focus, attempts = 6, delayMs = 60)
                 }
             }
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Palette.Deep.copy(alpha = 0.72f))
-                    .onPreviewKeyEvent { event ->
-                        if (event.type == KeyEventType.KeyDown &&
-                            (event.key == Key.Back || event.key == Key.Escape)
-                        ) {
-                            onDismiss()
-                            true
-                        } else false
-                    },
-            ) {
+            ModalBackdrop(
+                onDismiss = onDismiss,
+                scrimColor = Palette.Deep.copy(alpha = 0.72f),
+                modifier = Modifier.onPreviewKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyDown &&
+                        (event.key == Key.Back || event.key == Key.Escape)
+                    ) {
+                        onDismiss()
+                        true
+                    } else false
+                },
+            ) { panelModifier ->
                 Column(
-                    modifier = Modifier
+                    modifier = panelModifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 44.dp, bottom = 36.dp)
                         .width(430.dp)
@@ -2091,22 +2203,21 @@ private fun PlaySheet(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         ProvideKawaDensity {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Palette.Deep.copy(alpha = 0.82f))
-                    .onPreviewKeyEvent { event ->
-                        if (event.type == KeyEventType.KeyDown &&
-                            (event.key == Key.Back || event.key == Key.Escape)
-                        ) {
-                            onDismiss()
-                            true
-                        } else false
-                    },
+            ModalBackdrop(
+                onDismiss = onDismiss,
+                scrimColor = Palette.Deep.copy(alpha = 0.82f),
+                modifier = Modifier.onPreviewKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyDown &&
+                        (event.key == Key.Back || event.key == Key.Escape)
+                    ) {
+                        onDismiss()
+                        true
+                    } else false
+                },
                 contentAlignment = Alignment.Center,
-            ) {
+            ) { panelModifier ->
                 Column(
-                    Modifier
+                    panelModifier
                         .width(720.dp)
                         .clip(DialogShape)
                         .background(Palette.Card)

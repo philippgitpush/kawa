@@ -2,10 +2,14 @@ package com.philippgitpush.kawa.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -30,10 +34,12 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -46,6 +52,7 @@ internal val FieldVerticalPadding = 16.dp
  * Typing with a physical keyboard works directly.
  */
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun TvTextField(
     value: String,
     onValueChange: (String) -> Unit,
@@ -67,6 +74,8 @@ fun TvTextField(
     val activated = activatedState.value
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val touchFocus = remember { FocusRequester() }
+    val effectiveFocusRequester = focusRequester ?: touchFocus
     val shape = FieldShape
     val colors = KawaTheme.colors
     val currentOnValueChange = rememberUpdatedState(onValueChange)
@@ -76,7 +85,26 @@ fun TvTextField(
     val styledTextStyle = remember(textStyle, colors.text) { textStyle.copy(color = colors.text) }
     val cursorBrush = remember(colors.accentBright) { SolidColor(colors.accentBright) }
     val keyboardOptions = remember(imeAction, keyboardType) {
-        KeyboardOptions(keyboardType = keyboardType, imeAction = imeAction)
+        if (keyboardType == KeyboardType.Uri) {
+            KeyboardOptions(
+                keyboardType = keyboardType,
+                imeAction = imeAction,
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+            )
+        } else {
+            KeyboardOptions(keyboardType = keyboardType, imeAction = imeAction)
+        }
+    }
+
+    if (activated) {
+        val imeVisible = WindowInsets.isImeVisible
+        val wasVisible = remember { mutableStateOf(false) }
+        LaunchedEffect(imeVisible) {
+            // Back can dismiss the keyboard without changing focus or sending an IME action.
+            if (imeVisible) wasVisible.value = true
+            else if (wasVisible.value) activatedState.value = false
+        }
     }
 
     LaunchedEffect(activated) {
@@ -147,7 +175,15 @@ fun TvTextField(
         { event: KeyEvent ->
             if (event.type != KeyEventType.KeyDown) {
                 false
+            } else if (activatedState.value &&
+                (event.key == Key.DirectionLeft || event.key == Key.DirectionRight)
+            ) {
+                // The system keyboard sends cursor moves as D-pad events.
+                false
             } else {
+                if (isDirectionKey(event.key) || isActivationKey(event.key)) {
+                    FocusInputMode.onTvKey()
+                }
                 when (event.key) {
                     Key.DirectionLeft -> handleDirection(FocusDirection.Left)
                     Key.DirectionRight -> handleDirection(FocusDirection.Right)
@@ -164,44 +200,61 @@ fun TvTextField(
         }
     }
 
-    BasicTextField(
-        value = value,
-        onValueChange = onValueChangeWrapper,
-        readOnly = !activated,
-        singleLine = true,
-        textStyle = styledTextStyle,
-        cursorBrush = cursorBrush,
-        keyboardOptions = keyboardOptions,
-        keyboardActions = keyboardActions,
-        modifier = modifier
-            .fillMaxWidth()
-            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .onFocusChanged(focusHandler)
-            .onPreviewKeyEvent(keyHandler),
-    ) { inner ->
-        val focused = focusedState.value
-        val borderWidth = if (focused) 2.dp else 1.dp
-        val borderColor = if (focused) colors.focusRing else colors.outlineStrong
-        Box(
+    Box(modifier = modifier.fillMaxWidth()) {
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChangeWrapper,
+            readOnly = !activated,
+            singleLine = true,
+            textStyle = styledTextStyle,
+            cursorBrush = cursorBrush,
+            keyboardOptions = keyboardOptions,
+            keyboardActions = keyboardActions,
             modifier = Modifier
                 .fillMaxWidth()
-                .background(colors.surface, shape)
-                .border(
-                    width = borderWidth,
-                    color = borderColor,
-                    shape = shape,
-                )
-                .padding(horizontal = 18.dp, vertical = FieldVerticalPadding),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            if (value.isEmpty()) {
-                Text(
-                    text = placeholder,
-                    color = colors.textMuted,
-                    style = textStyle,
-                )
+                .focusRequester(effectiveFocusRequester)
+                .onFocusChanged(focusHandler)
+                .onPreviewKeyEvent(keyHandler),
+        ) { inner ->
+            val focused = focusedState.value
+            val borderWidth = if (focused) 2.dp else 1.dp
+            val borderColor = if (focused) colors.focusRing else colors.outlineStrong
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surface, shape)
+                    .border(
+                        width = borderWidth,
+                        color = borderColor,
+                        shape = shape,
+                    )
+                    .padding(horizontal = 18.dp, vertical = FieldVerticalPadding),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (value.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        color = colors.textMuted,
+                        style = textStyle,
+                    )
+                }
+                inner()
             }
-            inner()
+        }
+        if (!activated) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .pointerInput(effectiveFocusRequester) {
+                        detectTapGestures(
+                            onTap = {
+                                FocusInputMode.onTouch()
+                                runCatching { effectiveFocusRequester.requestFocus() }
+                                activatedState.value = true
+                            },
+                        )
+                    },
+            )
         }
     }
 }

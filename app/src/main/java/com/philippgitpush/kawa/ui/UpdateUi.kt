@@ -131,14 +131,13 @@ fun UpdateDialog(update: KawaUpdate, onDismiss: () -> Unit) {
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         ProvideKawaDensity {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Palette.Deep.copy(alpha = 0.72f)),
+            ModalBackdrop(
+                onDismiss = if (busy) null else onDismiss,
+                scrimColor = Palette.Deep.copy(alpha = 0.72f),
                 contentAlignment = Alignment.Center,
-            ) {
+            ) { panelModifier ->
                 Column(
-                    modifier = Modifier
+                    modifier = panelModifier
                         .widthIn(max = 640.dp)
                         .fillMaxWidth(0.9f)
                         .heightIn(max = 560.dp)

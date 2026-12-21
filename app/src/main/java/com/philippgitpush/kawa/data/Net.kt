@@ -2,11 +2,12 @@ package com.philippgitpush.kawa.data
 
 import android.content.Context
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -120,6 +121,8 @@ object Net {
 
     // Short-lived in-memory cache for identical GETs (home + genres, details + servers + resolve)
     // and in-flight coalescing so concurrent identical requests share one network exchange.
+    private const val MAX_TEXT_BYTES = 4L * 1024 * 1024
+    private const val MAX_CACHE_CHARS = 512 * 1024
     private const val RAW_CACHE_TTL_MS = 10_000L
     private const val RAW_CACHE_MAX = 16
     private const val DOC_CACHE_TTL_MS = 10_000L
@@ -136,7 +139,10 @@ object Net {
             size > DOC_CACHE_MAX
     }
     private val inFlightLock = Any()
-    private val inFlight = HashMap<RequestKey, CompletableDeferred<RawResponse>>()
+
+    private class Flight(val result: Deferred<RawResponse>, var waiters: Int = 0)
+
+    private val inFlight = HashMap<RequestKey, Flight>()
     private val coalesceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
@@ -323,7 +329,7 @@ object Net {
     )
 
     private fun isCacheable(headers: Map<String, String>, raw: RawResponse): Boolean {
-        if (raw.code !in 200..299) return false
+        if (raw.code !in 200..299 || raw.html.length > MAX_CACHE_CHARS) return false
         return headers.keys.none { it.equals("Range", ignoreCase = true) }
     }
 
@@ -333,13 +339,28 @@ object Net {
         headers: Map<String, String>,
         httpClient: OkHttpClient,
     ): RawResponse = withTlsFallback(httpClient) { c ->
-        c.newCall(newRequest(url, referer, headers)).awaitResponse()
-    }.use {
-        RawResponse(
-            html = it.body?.string().orEmpty(),
-            finalUrl = it.request.url.toString(),
-            code = it.code,
-        )
+        val call = c.newCall(newRequest(url, referer, headers))
+        suspendCancellableCoroutine<RawResponse> { cont ->
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) = cont.resumeWithException(e)
+
+                override fun onResponse(call: Call, response: Response) {
+                    cont.resumeWith(runCatching { response.use { it.readRaw() } })
+                }
+            })
+        }
+    }
+
+    private fun Response.readRaw(): RawResponse {
+        val html = body?.let {
+            // Probe through EOF before string() so OkHttp still handles BOM and charset.
+            if (it.contentLength() > MAX_TEXT_BYTES || it.source().request(MAX_TEXT_BYTES + 1)) {
+                throw IOException("Text response exceeds $MAX_TEXT_BYTES bytes")
+            }
+            it.string()
+        }.orEmpty()
+        return RawResponse(html, request.url.toString(), code)
     }
 
     /**
@@ -362,36 +383,29 @@ object Net {
                 rawCache.remove(key)
             }
         }
-        var start = false
-        val deferred = synchronized(inFlightLock) {
-            val existing = inFlight[key]
-            if (existing != null) {
-                existing
-            } else {
-                start = true
-                CompletableDeferred<RawResponse>().also { inFlight[key] = it }
-            }
+        val flight = synchronized(inFlightLock) {
+            inFlight.getOrPut(key) {
+                Flight(coalesceScope.async(start = CoroutineStart.LAZY) {
+                    performGet(url, referer, key.headers, httpClient)
+                })
+            }.also { it.waiters++ }
         }
-        if (start) {
-            coalesceScope.launch {
-                try {
-                    val raw = performGet(url, referer, headers, httpClient)
-                    if (isCacheable(headers, raw)) {
-                        synchronized(rawCacheLock) {
-                            rawCache[key] = CachedRaw(System.currentTimeMillis(), raw)
-                        }
-                    }
-                    deferred.complete(raw)
-                } catch (t: Throwable) {
-                    deferred.completeExceptionally(t)
-                } finally {
-                    synchronized(inFlightLock) {
-                        if (inFlight[key] === deferred) inFlight.remove(key)
-                    }
+        try {
+            val raw = flight.result.await()
+            if (isCacheable(key.headers, raw)) {
+                synchronized(rawCacheLock) {
+                    rawCache[key] = CachedRaw(System.currentTimeMillis(), raw)
                 }
             }
+            return raw
+        } finally {
+            val last = synchronized(inFlightLock) {
+                flight.waiters--
+                if (flight.waiters == 0) inFlight.remove(key)
+                flight.waiters == 0
+            }
+            if (last) flight.result.cancel()
         }
-        return deferred.await()
     }
 
     suspend fun fetch(
@@ -412,7 +426,7 @@ object Net {
             }
         }
         val raw = fetchRaw(url, referer, headers, httpClient)
-        if (raw.code !in 200..299) {
+        if (!isCacheable(key.headers, raw)) {
             val doc = withContext(Work.parseDispatcher) { Jsoup.parse(raw.html, raw.finalUrl) }
             return Fetched(doc, raw.html, raw.finalUrl, raw.code)
         }

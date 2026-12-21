@@ -66,7 +66,7 @@ class KawaApp : Application(), SingletonImageLoader.Factory {
             // 128 MB is plenty for the small WebP variants (~40 KB each) and leaves room on 2 GB TV boxes.
             .diskCache {
                 DiskCache.Builder()
-                    .directory(File(context.cacheDir, "image_cache").absolutePath.toPath())
+                    .directory(File(context.cacheDir, IMAGE_CACHE_DIR).absolutePath.toPath())
                     .maxSizeBytes(128L * 1024 * 1024)
                     .build()
             }
@@ -84,6 +84,7 @@ class KawaApp : Application(), SingletonImageLoader.Factory {
             .build()
 
     companion object {
+        internal const val IMAGE_CACHE_DIR = "image_cache"
         private val ioScope = CoroutineScope(SupervisorJob() + Work.ioDispatcher)
 
         lateinit var instance: KawaApp

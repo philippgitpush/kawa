@@ -8,6 +8,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
+import coil3.SingletonImageLoader
+import com.philippgitpush.kawa.KawaApp
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -187,7 +189,13 @@ object Store {
                     .edit().clear().commit()
             }
             runCatching { File(appContext.filesDir, "frames").deleteRecursively() }
-            runCatching { appContext.cacheDir.listFiles()?.forEach { it.deleteRecursively() } }
+            // Coil owns the live disk-cache journal even if clearing entries fails.
+            runCatching { SingletonImageLoader.get(appContext).diskCache?.clear() }
+            runCatching {
+                appContext.cacheDir.listFiles()?.forEach {
+                    if (it.name != KawaApp.IMAGE_CACHE_DIR) it.deleteRecursively()
+                }
+            }
             synchronized(this) {
                 helper = KawaDb(appContext).also { runCatching { it.setWriteAheadLoggingEnabled(true) } }
             }
@@ -979,50 +987,54 @@ object Store {
 
     // Legacy SharedPreferences progress import (runs once, before any DB progress exists).
     private fun migrateLegacyProgressLocked() {
-        if (prefs.getBoolean("progress_migrated_db_v1", false)) return
-        val raw = prefs.getString("progress_v1", null)
-        if (raw.isNullOrBlank()) {
-            prefs.edit().putBoolean("progress_migrated_db_v1", true).apply()
-            return
-        }
-        var existing = 0L
-        runCatching {
-            helper.readableDatabase.rawQuery("SELECT COUNT(*) FROM $TABLE_PROGRESS", null).use { c ->
-                if (c.moveToFirst()) existing = c.getLong(0)
-            }
-        }
-        if (existing == 0L) {
-            runCatching {
-                val arr = JSONArray(raw)
-                val profileId = currentProfileIdLocked()
+        try {
+            if (prefs.getBoolean("progress_migrated_db_v1", false)) return
+            val raw = prefs.getString("progress_v1", null) ?: return
+            // Pin the owner before importing: retries can follow a profile switch.
+            val ownerKey = "progress_v1_profile_id"
+            val profileId = prefs.getLong(ownerKey, currentProfileIdLocked())
+            if (!prefs.contains(ownerKey)) check(prefs.edit().putLong(ownerKey, profileId).commit())
+            check(profiles.any { it.id == profileId })
+            val arr = JSONArray(raw)
+            val db = helper.writableDatabase
+            db.beginTransaction()
+            try {
                 for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
+                    val o = arr.getJSONObject(i)
                     val legacySourceId = o.optString("sourceId")
-                    val entry = runCatching {
-                        ProgressEntry(
-                            key = o.getString("key"),
-                            sourceId = legacySourceId,
-                            mediaId = o.getString("mediaId"),
-                            kind = MediaKind.valueOf(o.getString("kind")),
-                            title = o.optString("title"),
-                            episodeTitle = o.optString("episodeTitle").ifBlank { null },
-                            poster = upgradeCoverUrl(o.optString("poster"), legacySourceId),
-                            banner = upgradeCoverUrl(o.optString("banner"), legacySourceId),
-                            season = if (o.has("season") && !o.isNull("season")) o.getInt("season") else null,
-                            episode = if (o.has("episode") && !o.isNull("episode")) o.getInt("episode") else null,
-                            episodeId = o.optString("episodeId").ifBlank { null },
-                            positionMs = o.optLong("positionMs"),
-                            durationMs = o.optLong("durationMs"),
-                            updatedAt = o.optLong("updatedAt"),
-                        )
-                    }.getOrNull() ?: continue
-                    helper.writableDatabase.insertWithOnConflict(
-                        TABLE_PROGRESS, null, progressValues(profileId, entry), SQLiteDatabase.CONFLICT_REPLACE,
+                    val entry = ProgressEntry(
+                        key = o.getString("key"),
+                        sourceId = legacySourceId,
+                        mediaId = o.getString("mediaId"),
+                        kind = MediaKind.valueOf(o.getString("kind")),
+                        title = o.optString("title"),
+                        episodeTitle = o.optString("episodeTitle").ifBlank { null },
+                        poster = upgradeCoverUrl(o.optString("poster"), legacySourceId),
+                        banner = upgradeCoverUrl(o.optString("banner"), legacySourceId),
+                        season = if (o.has("season") && !o.isNull("season")) o.getInt("season") else null,
+                        episode = if (o.has("episode") && !o.isNull("episode")) o.getInt("episode") else null,
+                        episodeId = o.optString("episodeId").ifBlank { null },
+                        positionMs = o.getLong("positionMs"),
+                        durationMs = o.getLong("durationMs"),
+                        updatedAt = o.getLong("updatedAt"),
                     )
+                    // A previous attempt may have committed before preferences were cleared.
+                    val exists = db.rawQuery(
+                        "SELECT 1 FROM $TABLE_PROGRESS WHERE profile_id = ? AND key = ?",
+                        arrayOf(profileId.toString(), entry.key),
+                    ).use { it.moveToFirst() }
+                    if (!exists) check(db.insertOrThrow(TABLE_PROGRESS, null, progressValues(profileId, entry)) != -1L)
                 }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
             }
+            prefs.edit().putBoolean("progress_migrated_db_v1", true)
+                .remove("progress_v1").remove(ownerKey).apply()
+        } catch (e: Exception) {
+            // Legacy import errors must not send a healthy database into startup recovery.
+            android.util.Log.w("Store", "Legacy progress import deferred until next startup", e)
         }
-        prefs.edit().putBoolean("progress_migrated_db_v1", true).remove("progress_v1").apply()
     }
 
     // ------------------------------------------------------------ persisted feed cache

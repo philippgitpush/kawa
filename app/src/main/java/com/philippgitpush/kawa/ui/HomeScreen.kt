@@ -136,10 +136,15 @@ fun HomeScreen(
     val source = remember(activeSourceId, sourceRevision) {
         Sources.byId(activeSourceId)?.takeIf { Sources.isEnabled(it.id) } ?: enabledSources.first()
     }
-    var feed by remember { mutableStateOf(UiCache.feeds[source.id]) }
-    var loading by remember { mutableStateOf(feed == null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var reloadKey by remember { mutableStateOf(0) }
+
+    fun freshFeed() = UiCache.feeds[source.id]?.takeIf {
+        System.currentTimeMillis() - it.fetchedAt in 0L until FEED_TTL_MS
+    }?.feed
+
+    var feed by remember(source.id) { mutableStateOf(freshFeed()) }
+    var loading by remember(source.id) { mutableStateOf(feed == null) }
+    var error by remember(source.id) { mutableStateOf<String?>(null) }
+    var reloadKey by remember(source.id) { mutableStateOf(0) }
     var continueRevision by remember { mutableStateOf(0) }
     val update by AppUpdater.available.collectAsState()
     var updateDialog by remember { mutableStateOf<KawaUpdate?>(null) }
@@ -446,9 +451,9 @@ fun HomeScreen(
 
     LaunchedEffect(source.id, reloadKey) {
         if (reloadKey == 0) {
-            val cached = UiCache.feeds[source.id]
+            // Store checks the original save time but doesn't return it; don't renew the TTL here.
+            val cached = freshFeed()
                 ?: withContext(Dispatchers.IO) { Store.loadFeedCache(source.id, FEED_TTL_MS) }
-                    ?.also { UiCache.feeds[source.id] = it }
             if (cached != null) {
                 feed = cached
                 loading = false
@@ -459,14 +464,14 @@ fun HomeScreen(
         error = null
         runCatchingSafe { source.home() }
             .onSuccess {
-                UiCache.feeds[source.id] = it
+                UiCache.feeds[source.id] = UiCache.CachedFeed(System.currentTimeMillis(), it)
                 Store.saveFeedCache(source.id, it)
                 feed = it
             }
             .onFailure {
                 val stale = withContext(Dispatchers.IO) { Store.loadFeedCache(source.id, 0) }
+                    ?: UiCache.feeds[source.id]?.feed
                 if (stale != null) {
-                    UiCache.feeds[source.id] = stale
                     feed = stale
                 } else {
                     error = it.message ?: t("home.load_failed")
@@ -695,15 +700,15 @@ fun HomeScreen(
                 LaunchedEffect(Unit) {
                     requestFocusNow(busyFocus, attempts = 24)
                 }
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(Palette.Deep.copy(alpha = 0.78f))
+                ModalBackdrop(
+                    onDismiss = null,
+                    scrimColor = Palette.Deep.copy(alpha = 0.78f),
+                    modifier = Modifier
                         .focusRequester(busyFocus)
                         .onKeyEvent { true }
                         .focusable(),
                     contentAlignment = Alignment.Center,
-                ) {
+                ) { _ ->
                     LoadingBox(label = t("stream.preparing"))
                 }
             }
@@ -719,19 +724,22 @@ fun HomeScreen(
             properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
             ProvideKawaDensity {
-                Box(
-                    Modifier.fillMaxSize().background(Palette.Deep.copy(alpha = 0.9f)),
+                ModalBackdrop(
+                    onDismiss = closeResumeError,
+                    scrimColor = Palette.Deep.copy(alpha = 0.9f),
                     contentAlignment = Alignment.Center,
-                ) {
-                    ErrorBox(
-                        message = activeResumeError,
-                        onRetry = {
-                            val failed = resumeEntry
-                            resumeError = null
-                            if (failed != null) resume(failed)
-                        },
-                        onBack = closeResumeError,
-                    )
+                ) { panelModifier ->
+                    Box(panelModifier) {
+                        ErrorBox(
+                            message = activeResumeError,
+                            onRetry = {
+                                val failed = resumeEntry
+                                resumeError = null
+                                if (failed != null) resume(failed)
+                            },
+                            onBack = closeResumeError,
+                        )
+                    }
                 }
             }
         }
@@ -850,6 +858,11 @@ private fun ContinueRow(
         }
     }
     controller.itemCount = entries.size
+    rememberTouchScrollFocus(rowState) { index ->
+        if (entries.isNotEmpty()) {
+            controller.focusVisible(index.coerceIn(0, entries.lastIndex))
+        }
+    }
     val focusedKey = remember(memoryKey) { FocusedKey(continueFocusKeys[memoryKey]) }
     val scope = rememberCoroutineScope()
     val navFocus = LocalFocusActiveNavTab.current
@@ -973,6 +986,11 @@ private fun FeedRow(
         }
     }
     controller.itemCount = row.items.size
+    rememberTouchScrollFocus(rowState) { index ->
+        if (row.items.isNotEmpty()) {
+            controller.focusVisible(index.coerceIn(0, row.items.lastIndex))
+        }
+    }
     val focusedKey = remember(memoryKey) { FocusedKey() }
     val marqueeKey = remember(memoryKey) { mutableStateOf<Any?>(null) }
     val scope = rememberCoroutineScope()
@@ -1136,9 +1154,12 @@ private fun ContinueActionMenu(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         ProvideKawaDensity {
-            Box(Modifier.fillMaxSize().background(Palette.Deep.copy(alpha = 0.72f))) {
+            ModalBackdrop(
+                onDismiss = onDismiss,
+                scrimColor = Palette.Deep.copy(alpha = 0.72f),
+            ) { panelModifier ->
                 Column(
-                    modifier = Modifier
+                    modifier = panelModifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 44.dp, bottom = 36.dp)
                         .width(430.dp)

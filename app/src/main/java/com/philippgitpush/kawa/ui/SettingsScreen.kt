@@ -67,6 +67,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -574,8 +575,6 @@ fun SettingsScreen(
                     controller.focus(next, scope)
                 } else if (activeTab == SettingsTab.GENERAL) {
                     focusProfileCard()
-                } else {
-                    focusTab(activeTab)
                 }
                 return true
             }
@@ -933,6 +932,7 @@ fun SettingsScreen(
                                 item(span = { GridItemSpan(maxLineSpan) }) {
                                     TvTextField(
                                         value = repoUrl,
+                                        keyboardType = KeyboardType.Uri,
                                         onValueChange = { repoUrl = it },
                                         placeholder = t("settings.https_github_com_user_repo"),
                                         modifier = Modifier.fillMaxWidth(),
@@ -1596,14 +1596,13 @@ private fun LanguagePickerDialog(
     ) {
         ProvideKawaDensity {
             val colors = KawaTheme.colors
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(colors.window.copy(alpha = 0.72f)),
+            ModalBackdrop(
+                onDismiss = onDismiss,
+                scrimColor = colors.window.copy(alpha = 0.72f),
                 contentAlignment = Alignment.Center,
-            ) {
+            ) { panelModifier ->
                 Column(
-                    modifier = Modifier
+                    modifier = panelModifier
                         .width(420.dp)
                         .clip(shape)
                         .background(colors.window.copy(alpha = 0.97f))
@@ -1699,14 +1698,13 @@ private fun DnsPickerDialog(
     ) {
         ProvideKawaDensity {
             val colors = KawaTheme.colors
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(colors.window.copy(alpha = 0.72f)),
+            ModalBackdrop(
+                onDismiss = onDismiss,
+                scrimColor = colors.window.copy(alpha = 0.72f),
                 contentAlignment = Alignment.Center,
-            ) {
+            ) { panelModifier ->
                 Column(
-                    modifier = Modifier
+                    modifier = panelModifier
                         .width(420.dp)
                         .heightIn(max = 480.dp)
                         .clip(RoundedCornerShape(16.dp))

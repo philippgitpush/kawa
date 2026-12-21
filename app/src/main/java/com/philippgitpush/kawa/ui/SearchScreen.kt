@@ -102,15 +102,12 @@ internal fun resetSearchNavigationMemory() {
 
 private fun itemKey(item: MediaSummary): String = item.sourceId + "|" + item.id
 
-internal const val SearchResultColumns = 6
-
 private val CategoryShape = RoundedCornerShape(14.dp)
 private val ResultShape = RoundedCornerShape(10.dp)
 private val YearDialogShape = RoundedCornerShape(16.dp)
 private val YearMenuShape = RoundedCornerShape(8.dp)
 
 private val GenreColumns = GridCells.Fixed(3)
-private val ResultColumns = GridCells.Fixed(SearchResultColumns)
 private val GenreGridPadding = PaddingValues(bottom = 32.dp, top = 2.dp)
 private val GenreGridHArrangement = Arrangement.spacedBy(14.dp)
 private val GenreGridVArrangement = Arrangement.spacedBy(12.dp)
@@ -172,7 +169,7 @@ fun SearchScreen(
     var genreAnchorFocused by remember { mutableStateOf(false) }
     var retryNonce by remember(source.id) { mutableIntStateOf(0) }
     var completedRequestKey by remember(source.id) { mutableStateOf<String?>(mem.lastRequestKey) }
-    val loadMoreAvailable = hasMore || loadingMore || loadMoreError != null
+    val loadMoreAvailable = completedRequestKey != null && (hasMore || loadingMore || loadMoreError != null)
     val loadMoreIndex = if (loadMoreAvailable) results.size else -1
     genreController.itemCount = genres.size
     resultController.itemCount = results.size + if (loadMoreAvailable) 1 else 0
@@ -181,6 +178,16 @@ fun SearchScreen(
     genreController.focusMarginPx = gridFocusMarginPx
     resultController.focusMarginPx = gridFocusMarginPx
     resultController.fullSpanHeightPx = with(LocalDensity.current) { 60.dp.roundToPx() }
+    rememberTouchScrollFocus(genreController.state) { index ->
+        if (genres.isNotEmpty()) {
+            genreController.focusVisible(index.coerceIn(0, genres.lastIndex))
+        }
+    }
+    rememberTouchScrollFocus(resultController.state) { index ->
+        if (resultController.itemCount > 0) {
+            resultController.focusVisible(index.coerceIn(0, resultController.itemCount - 1))
+        }
+    }
 
     fun resultRestoreIndex(): Int {
         val key = mem.focusKey
@@ -390,8 +397,8 @@ fun SearchScreen(
         error = null
         loadingMore = false
         loadMoreError = null
-        currentPage = 1
-        hasMore = false
+        // Keep pagination paired with results until a replacement request completes.
+        completedRequestKey = null
         val cacheKey = source.id + "|" + requestKey
         fun memoryHit(): MediaPage? {
             val entry = UiCache.searchResults[cacheKey] ?: return null
@@ -512,7 +519,7 @@ fun SearchScreen(
     }
 
     val loadMore: () -> Unit = {
-        if (!loading && !loadingMore && hasMore && requestKey != "none") {
+        if (!loading && !loadingMore && hasMore && requestKey != "none" && completedRequestKey == requestKey) {
             val nextPage = currentPage + 1
             val snapshotKey = requestKey
             val querySnapshot = q
@@ -544,7 +551,7 @@ fun SearchScreen(
                         fetched
                     }
                 }
-                if (mem.lastRequestKey != snapshotKey) {
+                if (completedRequestKey != snapshotKey || mem.lastRequestKey != snapshotKey) {
                     loadingMore = false
                     return@launch
                 }
@@ -705,72 +712,6 @@ fun SearchScreen(
         }
     }
 
-    val resultItemKeyModifier = remember(
-        source.id, activeGenre, currentNavFocus, fieldFocus, resultController, scope,
-        results.size, loadMoreIndex,
-    ) {
-        Modifier.directionKeyHandlerWithRepeat { key, repeat ->
-            val count = resultController.itemCount
-            val base = resultController.currentIndex.coerceIn(0, (count - 1).coerceAtLeast(0))
-            when (key) {
-                Key.DirectionLeft -> {
-                    if (base >= results.size || base % SearchResultColumns == 0) {
-                        if (resultController.focusedIndex == base && repeat == 0) {
-                            resultController.cancelNavigation()
-                            navFocusHeld = true
-                            currentNavFocus.value()
-                        }
-                    } else {
-                        resultController.focus(base - 1, scope)
-                    }
-                    true
-                }
-
-                Key.DirectionRight -> {
-                    if (base < results.size && base % SearchResultColumns != SearchResultColumns - 1 && base + 1 < results.size) {
-                        resultController.focus(base + 1, scope)
-                    }
-                    true
-                }
-
-                Key.DirectionUp -> {
-                    when {
-                        base >= results.size -> {
-                            if (results.isNotEmpty()) resultController.focus(results.lastIndex, scope)
-                        }
-
-                        base < SearchResultColumns -> {
-                            if (activeGenre == null && resultController.focusedIndex == base && repeat == 0) {
-                                resultController.cancelNavigation()
-                                val ok = runCatching { fieldFocus.requestFocus() }.getOrDefault(false)
-                                if (ok) {
-                                    lastSearchArea = 0
-                                    navFocusHeld = false
-                                }
-                            }
-                        }
-
-                        else -> resultController.focus(base - SearchResultColumns, scope)
-                    }
-                    true
-                }
-
-                Key.DirectionDown -> {
-                    if (base < results.size) {
-                        val next = base + SearchResultColumns
-                        if (next < results.size) {
-                            resultController.focus(next, scope)
-                        } else if (loadMoreIndex >= 0) {
-                            resultController.focus(loadMoreIndex, scope)
-                        }
-                    }
-                    true
-                }
-
-                else -> false
-            }
-        }
-    }
 
     val headerTitle = remember(source.id, activeGenre, year, source.supportsGenreYearFilter, I18n.effectiveLanguage) {
         activeGenre?.let { genre ->
@@ -1058,14 +999,85 @@ fun SearchScreen(
 
                         else -> BoxWithConstraints(Modifier.fillMaxSize()) {
                             val spacing = 16.dp
-                            val cardWidth = (maxWidth - spacing * (SearchResultColumns - 1)) /
-                                    SearchResultColumns
+                            val columns = responsiveGridColumns(maxWidth, spacing)
+                            resultController.columns = columns
+                            val resultItemKeyModifier = remember(
+                                source.id, activeGenre, currentNavFocus, fieldFocus, resultController, scope,
+                                results.size, loadMoreIndex, columns,
+                            ) {
+                                Modifier.directionKeyHandlerWithRepeat { key, repeat ->
+                                    val count = resultController.itemCount
+                                    val base = resultController.currentIndex.coerceIn(0, (count - 1).coerceAtLeast(0))
+                                    when (key) {
+                                        Key.DirectionLeft -> {
+                                            if (base >= results.size || base % columns == 0) {
+                                                if (resultController.focusedIndex == base && repeat == 0) {
+                                                    resultController.cancelNavigation()
+                                                    navFocusHeld = true
+                                                    currentNavFocus.value()
+                                                }
+                                            } else {
+                                                resultController.focus(base - 1, scope)
+                                            }
+                                            true
+                                        }
+
+                                        Key.DirectionRight -> {
+                                            if (base < results.size && base % columns != columns - 1 && base + 1 < results.size) {
+                                                resultController.focus(base + 1, scope)
+                                            }
+                                            true
+                                        }
+
+                                        Key.DirectionUp -> {
+                                            when {
+                                                base >= results.size -> {
+                                                    if (results.isNotEmpty()) resultController.focus(
+                                                        results.lastIndex,
+                                                        scope
+                                                    )
+                                                }
+
+                                                base < columns -> {
+                                                    if (activeGenre == null && resultController.focusedIndex == base && repeat == 0) {
+                                                        resultController.cancelNavigation()
+                                                        val ok =
+                                                            runCatching { fieldFocus.requestFocus() }.getOrDefault(false)
+                                                        if (ok) {
+                                                            lastSearchArea = 0
+                                                            navFocusHeld = false
+                                                        }
+                                                    }
+                                                }
+
+                                                else -> resultController.focus(base - columns, scope)
+                                            }
+                                            true
+                                        }
+
+                                        Key.DirectionDown -> {
+                                            if (base < results.size) {
+                                                val next = base + columns
+                                                if (next < results.size) {
+                                                    resultController.focus(next, scope)
+                                                } else if (loadMoreIndex >= 0) {
+                                                    resultController.focus(loadMoreIndex, scope)
+                                                }
+                                            }
+                                            true
+                                        }
+
+                                        else -> false
+                                    }
+                                }
+                            }
+                            val cardWidth = (maxWidth - spacing * (columns - 1)) / columns
                             val cardHeight = cardWidth * 1.5f
                             val hPad = cardWidth * 0.025f + 2.dp
                             val vPad = cardHeight * 0.025f + 2.dp
                             CompositionLocalProvider(LocalManagedFocusScroll provides true) {
                                 LazyVerticalGrid(
-                                    columns = ResultColumns,
+                                    columns = GridCells.Fixed(columns),
                                     state = resultController.state,
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -1147,7 +1159,7 @@ fun SearchScreen(
                                             }
                                         }
                                     }
-                                    if (hasMore || loadingMore || loadMoreError != null) {
+                                    if (loadMoreAvailable) {
                                         item(
                                             key = "loadMore",
                                             span = { GridItemSpan(maxLineSpan) },
@@ -1475,9 +1487,12 @@ private fun YearPickerDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         ProvideKawaDensity {
-            Box(Modifier.fillMaxSize().background(Palette.Deep.copy(alpha = 0.72f))) {
+            ModalBackdrop(
+                onDismiss = onDismiss,
+                scrimColor = Palette.Deep.copy(alpha = 0.72f),
+            ) { panelModifier ->
                 Column(
-                    modifier = Modifier
+                    modifier = panelModifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 44.dp, bottom = 36.dp)
                         .width(430.dp)

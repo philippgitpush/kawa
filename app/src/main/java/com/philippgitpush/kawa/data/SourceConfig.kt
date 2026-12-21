@@ -1322,8 +1322,8 @@ internal fun JSONObject.strOrNull(name: String): String? {
 }
 
 internal fun JSONObject.stringList(name: String): List<String> {
-    if (!has(name) || isNull(name)) return emptyList()
     return when (val value = opt(name)) {
+        null -> emptyList()
         is JSONArray -> (0 until value.length()).mapNotNull { idx ->
             val s = value.optString(idx, "")
             s.takeIf { it.isNotEmpty() }
