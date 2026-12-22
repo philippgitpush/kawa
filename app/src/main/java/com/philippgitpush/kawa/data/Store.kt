@@ -148,7 +148,8 @@ object Store {
                         // Frame cleanup scans the frames directory and the progress table; on slow TV
                         // storage that is noticeable, so only run it once a day instead of every launch.
                         val now = System.currentTimeMillis()
-                        if (now - prefs.getLong("frames_cleanup_at", 0L) >= FRAMES_CLEANUP_INTERVAL_MS) {
+                        if (now - (readPref { prefs.getLong("frames_cleanup_at", 0L) }
+                                ?: 0L) >= FRAMES_CLEANUP_INTERVAL_MS) {
                             prefs.edit().putLong("frames_cleanup_at", now).apply()
                             cleanupUnusedFrames()
                         }
@@ -208,9 +209,17 @@ object Store {
 
     // ------------------------------------------------------------ settings
 
+    private inline fun <T> readPref(read: () -> T): T? = try {
+        read()
+    } catch (_: ClassCastException) {
+        null
+    }
+
+    private fun storedProfileId() = readPref { prefs.getLong("active_profile", -1L) }
+
     var activeSourceId: String
         get() {
-            val stored = prefs.getString("active_source", null)
+            val stored = readPref { prefs.getString("active_source", null) }
             if (!stored.isNullOrBlank() && Sources.byId(stored) != null && isSourceEnabled(stored)) return stored
             return Sources.defaultId()
         }
@@ -221,7 +230,7 @@ object Store {
     private fun disabledSources(): MutableState<Set<String>> {
         val existing = disabledSourcesState
         if (existing != null) return existing
-        val initial = prefs.getStringSet("disabled_sources", emptySet())?.toSet().orEmpty()
+        val initial = readPref { prefs.getStringSet("disabled_sources", null) }?.toSet().orEmpty()
         return mutableStateOf(initial).also { disabledSourcesState = it }
     }
 
@@ -242,27 +251,37 @@ object Store {
     }
 
     var lastProvider: String?
-        get() = prefs.getString("last_provider", null)
+        get() = readPref { prefs.getString("last_provider", null) }
         set(value) = prefs.edit().putString("last_provider", value).apply()
 
+    /** ISO 639-1 codes; an empty set disables online subtitle lookup. */
+    var subtitleLanguages: Set<String>
+        get() = readPref { prefs.getStringSet("subtitle_languages", null) }?.toSet() ?: setOf("de", "en")
+        set(value) = prefs.edit().putStringSet("subtitle_languages", value.toSet()).apply()
+
     var lastLanguageKind: LanguageKind?
-        get() = prefs.getString("last_language", null)?.let { runCatching { LanguageKind.valueOf(it) }.getOrNull() }
+        get() = readPref {
+            prefs.getString(
+                "last_language",
+                null
+            )
+        }?.let { runCatching { LanguageKind.valueOf(it) }.getOrNull() }
         set(value) = prefs.edit().putString("last_language", value?.name).apply()
 
     var lastLanguageLabel: String?
-        get() = prefs.getString("last_language_label", null)
+        get() = readPref { prefs.getString("last_language_label", null) }
         set(value) = prefs.edit().putString("last_language_label", value).apply()
 
     /** Optional host/LAN address shown in captcha QR codes (e.g. emulator behind adb forward). */
     var captchaHostOverride: String?
-        get() = prefs.getString("captcha_host_override", null)?.takeIf { it.isNotBlank() }
+        get() = readPref { prefs.getString("captcha_host_override", null) }?.takeIf { it.isNotBlank() }
         set(value) = prefs.edit().putString("captcha_host_override", value?.takeIf { it.isNotBlank() }).apply()
 
     // ------------------------------------------------------------ profiles
 
     val activeProfileId: Long
         get() {
-            val stored = prefs.getLong("active_profile", -1L)
+            val stored = storedProfileId()
             val snapshot = profilesSnapshot
             return snapshot.firstOrNull { it.id == stored }?.id ?: snapshot.firstOrNull()?.id ?: 1L
         }
@@ -392,7 +411,7 @@ object Store {
         profilesSnapshot = profiles.toList()
         entriesByProfile.remove(id)
         favoritesByProfile.remove(id)
-        if (prefs.getLong("active_profile", -1L) == id) {
+        if (storedProfileId() == id) {
             prefs.edit().putLong("active_profile", profiles.first().id).apply()
         }
         io.execute {
@@ -412,7 +431,7 @@ object Store {
     // ------------------------------------------------------------ progress
 
     private fun currentProfileIdLocked(): Long {
-        val stored = prefs.getLong("active_profile", -1L)
+        val stored = storedProfileId()
         return profiles.firstOrNull { it.id == stored }?.id ?: profiles.first().id
     }
 
@@ -992,6 +1011,8 @@ object Store {
             val raw = prefs.getString("progress_v1", null) ?: return
             // Pin the owner before importing: retries can follow a profile switch.
             val ownerKey = "progress_v1_profile_id"
+            // Never pin legacy progress to a fallback profile on a type mismatch.
+            if (!prefs.contains(ownerKey) && storedProfileId() == null) return
             val profileId = prefs.getLong(ownerKey, currentProfileIdLocked())
             if (!prefs.contains(ownerKey)) check(prefs.edit().putLong(ownerKey, profileId).commit())
             check(profiles.any { it.id == profileId })

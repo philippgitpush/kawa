@@ -13,6 +13,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.border
@@ -120,8 +121,11 @@ import com.philippgitpush.kawa.data.ServerRanking
 import com.philippgitpush.kawa.data.SkipIntroPrefs
 import com.philippgitpush.kawa.data.SkipSegment
 import com.philippgitpush.kawa.data.SkipTimes
-import com.philippgitpush.kawa.data.Sources
+import com.philippgitpush.kawa.data.Source
 import com.philippgitpush.kawa.data.Store
+import com.philippgitpush.kawa.data.OnlineSubtitle
+import com.philippgitpush.kawa.data.OnlineSubtitles
+import com.philippgitpush.kawa.data.SubtitleLine
 import com.philippgitpush.kawa.data.pickPreferredServer
 import com.philippgitpush.kawa.data.progressKey
 import com.philippgitpush.kawa.data.runCatchingSafe
@@ -315,24 +319,24 @@ private fun collectTracks(tracks: Tracks?, type: Int): List<TrackChoice> {
 @OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(
+    source: Source,
     route: Route.Player,
     onBack: () -> Unit,
     onBackToOverview: () -> Unit,
 ) {
     val context = LocalContext.current
     SkipIntroPrefs.load()
-    val sourceRevision = Sources.revision
-    val source =
-        remember(route.media.sourceId, sourceRevision) { Sources.byId(route.media.sourceId) ?: Sources.all.first() }
+
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val renderers = remember { SubtitleRenderers(context.applicationContext) }
     val exo = remember {
         // Smaller rolling buffer than the 50 s default: less RAM/CPU churn on 2 GB TV boxes
         // while keeping the default startup/rebuffer thresholds for slow networks.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(15_000, 30_000, 2_500, 5_000)
             .build()
-        ExoPlayer.Builder(context.applicationContext)
+        ExoPlayer.Builder(context.applicationContext, renderers)
             .setLoadControl(loadControl)
             .setHandleAudioBecomingNoisy(true)
             .build()
@@ -354,6 +358,45 @@ fun PlayerScreen(
     val clock = remember { PlaybackClock() }
     var trackState by remember { mutableStateOf<Tracks?>(null) }
     var textDisabled by remember { mutableStateOf(true) }
+    val subtitleLanguages = remember { Store.subtitleLanguages }
+    val subtitleKey = remember(route.media, currentSeasonId, currentEpisode) { Any() }
+    var onlineTracks by remember(subtitleKey) { mutableStateOf(emptyList<OnlineSubtitle>()) }
+    var onlineChoice by remember(subtitleKey) { mutableStateOf<OnlineSubtitle?>(null) }
+    var captions by remember(subtitleKey) { mutableStateOf(emptyList<SubtitleLine>()) }
+    var subtitleStatus by remember(subtitleKey) { mutableStateOf<String?>(null) }
+    var subtitleDelay by remember(subtitleKey) { mutableIntStateOf(0) }
+    LaunchedEffect(subtitleKey, subtitleDelay) { renderers.delaySeconds = subtitleDelay }
+    LaunchedEffect(subtitleKey) {
+        if (subtitleLanguages.isEmpty()) return@LaunchedEffect
+        subtitleStatus = "player.sub_searching"
+        try {
+            onlineTracks =
+                OnlineSubtitles.search(route.media, currentSeasonNumber, currentEpisode?.number, subtitleLanguages)
+            subtitleStatus = null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            subtitleStatus = "player.sub_error"
+        }
+    }
+    LaunchedEffect(subtitleKey, onlineChoice) {
+        val selected = onlineChoice ?: return@LaunchedEffect
+        subtitleStatus = "common.loading"
+        try {
+            val lines = OnlineSubtitles.download(selected)
+            if (onlineChoice != selected) return@LaunchedEffect
+            check(lines.isNotEmpty())
+            captions = lines
+            subtitleStatus = null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            if (onlineChoice == selected) {
+                onlineChoice = null
+                subtitleStatus = "player.sub_error"
+            }
+        }
+    }
 
     var controlsVisible by remember { mutableStateOf(true) }
     val lastInteraction = remember { longArrayOf(System.currentTimeMillis()) }
@@ -438,6 +481,12 @@ fun PlayerScreen(
             controlsFocused = false
         }
         scope.launch { requestFocusNow(rootFocus, attempts = 20) }
+    }
+
+    fun hideControls() {
+        controlsVisible = false
+        controlsFocused = false
+        focusRootClean()
     }
 
     fun openControlsAndFocus(target: FocusRequester) {
@@ -1514,11 +1563,7 @@ fun PlayerScreen(
             phase is Phase.NoStream -> onBackToOverview()
             menuOpen -> closeMenu(restoreFocus = true)
             upNextVisible -> dismissUpNext()
-            phase is Phase.Ready && controlsVisible -> {
-                controlsVisible = false
-                controlsFocused = false
-                focusRootClean()
-            }
+            phase is Phase.Ready && controlsVisible -> hideControls()
 
             else -> {
                 saveProgressNow()
@@ -1573,6 +1618,7 @@ fun PlayerScreen(
                 lastInteraction[0] = System.currentTimeMillis()
                 if (!rootHasFocus || phase !is Phase.Ready) return@onKeyEvent false
                 if (menuOpen || nextLoading || upNextVisible || skipOverlayVisible) return@onKeyEvent false
+                if (event.key == Key.DirectionUp && event.nativeKeyEvent.repeatCount > 0) return@onKeyEvent true
                 if (ended) {
                     // Playback is paused on the last frame: OK replays, directions reveal controls.
                     return@onKeyEvent when (event.key) {
@@ -1677,6 +1723,9 @@ fun PlayerScreen(
             .focusable(enabled = rootFocusEnabled),
     ) {
         PlayerSurface(exo = exo, playerViewRef = playerViewRef)
+        if (phase is Phase.Ready && captions.isNotEmpty()) {
+            SubtitleOverlay(exo, captions, subtitleDelay)
+        }
 
         when (val p = phase) {
             is Phase.Resolving -> LoadingBox(
@@ -1698,7 +1747,10 @@ fun PlayerScreen(
             )
 
             is Phase.Ready -> {
-                val languages = remember(currentServers) { currentServers.map { it.languageLabel }.distinct() }
+                val languageOptions = remember(currentServers) {
+                    currentServers.filter { it.languageLabel.isNotBlank() && it.playUrl.isNotBlank() }
+                        .groupBy { it.languageLabel }
+                }
                 val audioTracks = remember(trackState) { collectTracks(trackState, C.TRACK_TYPE_AUDIO) }
                 val textTracks = remember(trackState) { collectTracks(trackState, C.TRACK_TYPE_TEXT) }
                 if (nextLoading) {
@@ -1733,23 +1785,25 @@ fun PlayerScreen(
                     val selectedAudioLabel = remember(audioTracks) {
                         audioTracks.firstOrNull { it.selected }?.label
                     }
-                    val selectedTextLabel = remember(textTracks, textDisabled) {
-                        if (!textDisabled) textTracks.firstOrNull { it.selected }?.label else null
-                    }
+                    val hasTextTracks = textTracks.isNotEmpty() || onlineTracks.isNotEmpty()
+                    val selectedTextLabel =
+                        onlineChoice?.language?.uppercase() ?: remember(textTracks, textDisabled) {
+                            if (!textDisabled) textTracks.firstOrNull { it.selected }?.label else null
+                        }
                     val server = currentServer
                     val actions =
                         remember(
                             server,
-                            languages,
+                            languageOptions,
                             audioTracks,
-                            textTracks,
+                            hasTextTracks,
                             selectedAudioLabel,
                             selectedTextLabel,
                             I18n.effectiveLanguage
                         ) {
                             buildList {
                                 add(PlayerAction(server.displayLabel, "host", KawaIcons.Server))
-                                if (languages.size > 1 || audioTracks.size > 1) {
+                                if (languageOptions.size > 1 || audioTracks.size > 1) {
                                     val label = if (audioTracks.size > 1) {
                                         selectedAudioLabel ?: server.languageLabel
                                     } else {
@@ -1757,7 +1811,7 @@ fun PlayerScreen(
                                     }
                                     add(PlayerAction(label, "lang", KawaIcons.Language))
                                 }
-                                if (textTracks.isNotEmpty()) {
+                                if (hasTextTracks) {
                                     add(
                                         PlayerAction(
                                             selectedTextLabel ?: t("common.subtitles"),
@@ -1775,7 +1829,7 @@ fun PlayerScreen(
                     val onScrubbingChanged: (Boolean) -> Unit = remember { { scrubbing = it } }
                     val onPrevEpisode: () -> Unit = remember { { prevEpisodeTarget?.let { startEpisode(it) } } }
                     val onNextEpisode: () -> Unit = remember { { nextEpisodeTarget?.let { startEpisode(it) } } }
-                    val hasTextTracks = textTracks.isNotEmpty()
+
                     val onOpenSection: (String) -> Unit = remember(hasTextTracks) {
                         { section ->
                             if (section != "sub" || hasTextTracks) {
@@ -1793,6 +1847,7 @@ fun PlayerScreen(
                         ui = ui,
                         clock = clock,
                         actions = actions,
+                        onHideControls = ::hideControls,
                         onTogglePlay = onTogglePlay,
                         onSeekBack = onSeekBack,
                         onSeekForward = onSeekForward,
@@ -1856,14 +1911,18 @@ fun PlayerScreen(
                 }
                 if (menuOpen) {
                     val menuEntries =
-                        remember(currentServers, currentServer, trackState, textDisabled, I18n.effectiveLanguage) {
+                        remember(
+                            currentServers, currentServer, trackState, textDisabled, I18n.effectiveLanguage,
+                            subtitleKey, onlineChoice, onlineTracks, subtitleStatus
+                        ) {
                             buildMenuEntries(
                                 servers = currentServers,
                                 currentServer = currentServer,
                                 trackState = trackState,
                                 textDisabled = textDisabled,
+                                languages = languageOptions.keys,
                                 onSelectLanguage = { label ->
-                                    val filtered = currentServers.filter { it.languageLabel == label }
+                                    val filtered = languageOptions.getValue(label)
                                     val next = runCatching { pickPreferredServer(filtered) }.getOrNull()
                                     if (next != null) {
                                         Store.lastLanguageKind = next.languageKind
@@ -1877,7 +1936,22 @@ fun PlayerScreen(
                                     closeMenu()
                                 },
                                 onSelectText = { choice ->
+                                    onlineChoice = null
+                                    captions = emptyList()
+                                    if (onlineTracks.isNotEmpty()) subtitleStatus = null
                                     selectText(choice)
+                                    closeMenu()
+                                },
+
+                                onlineTracks = onlineTracks,
+                                onlineChoice = onlineChoice,
+                                subtitleStatus = subtitleStatus,
+                                onSelectOnline = { track ->
+                                    if (onlineChoice != track) {
+                                        selectText(null)
+                                        captions = emptyList()
+                                        onlineChoice = track
+                                    }
                                     closeMenu()
                                 },
                             )
@@ -1886,6 +1960,8 @@ fun PlayerScreen(
                         entries = menuEntries,
                         focusRequester = menuFocus,
                         startSection = menuSection,
+                        delaySeconds = subtitleDelay,
+                        onDelayChange = { subtitleDelay = it.coerceIn(-300, 300) },
                         modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 24.dp),
                     )
                 }
@@ -2033,6 +2109,7 @@ internal suspend fun downloadThumbnail(url: String, outFile: File): String? = wi
     }
 }
 
+@androidx.annotation.OptIn(UnstableApi::class)
 private suspend fun captureVideoFrame(view: PlayerView?, outFile: File): String? {
     val surface = (view?.videoSurfaceView as? SurfaceView) ?: return null
     val bitmap = withContext(Dispatchers.Default) capture@{
@@ -2117,12 +2194,18 @@ private fun buildMenuEntries(
     currentServer: com.philippgitpush.kawa.data.StreamServer,
     trackState: Tracks?,
     textDisabled: Boolean,
+    languages: Set<String>,
     onSelectLanguage: (String) -> Unit,
     onSelectServer: (com.philippgitpush.kawa.data.StreamServer) -> Unit,
     onSelectAudio: (TrackChoice) -> Unit,
     onSelectText: (TrackChoice?) -> Unit,
+
+    onlineTracks: List<OnlineSubtitle>,
+    onlineChoice: OnlineSubtitle?,
+    subtitleStatus: String?,
+    onSelectOnline: (OnlineSubtitle) -> Unit,
 ): List<MenuEntry> = buildList {
-    val languages = servers.map { it.languageLabel }.distinct()
+
     val langServers = servers.filter { it.languageLabel == currentServer.languageLabel }
     if (langServers.isNotEmpty()) {
         add(MenuEntry("h_host", t("common.provider"), header = true))
@@ -2160,10 +2243,11 @@ private fun buildMenuEntries(
         }
     }
     val text = collectTracks(trackState, C.TRACK_TYPE_TEXT)
-    if (text.isNotEmpty()) {
+    if (text.isNotEmpty() || onlineTracks.isNotEmpty()) {
         add(MenuEntry("h_sub", t("common.subtitles"), header = true))
-        val anySelected = text.any { it.selected } && !textDisabled
-        add(MenuEntry("sub_off", t("common.off"), selected = !anySelected, onClick = { onSelectText(null) }))
+        val anySelected = onlineChoice != null || (text.any { it.selected } && !textDisabled)
+        add(MenuEntry("sub_off", t("player.sub_none"), selected = !anySelected, onClick = { onSelectText(null) }))
+        if (text.isNotEmpty()) add(MenuEntry("sub_embedded", t("player.sub_embedded"), header = true))
         text.forEach { choice ->
             add(
                 MenuEntry(
@@ -2173,6 +2257,24 @@ private fun buildMenuEntries(
                     onClick = { onSelectText(choice) },
                 )
             )
+        }
+        if (onlineTracks.isNotEmpty() || subtitleStatus != null) {
+            add(MenuEntry("sub_online", "OpenSubtitles", header = true))
+            val locale = java.util.Locale.forLanguageTag(I18n.effectiveLanguage)
+            val counts = onlineTracks.groupingBy { it.language }.eachCount()
+            subtitleStatus?.let { add(MenuEntry("sub_status", t(it))) }
+            onlineTracks.forEachIndexed { index, track ->
+                add(
+                    MenuEntry(
+                        id = "sub_web_$index",
+                        label = java.util.Locale.forLanguageTag(track.language).getDisplayLanguage(locale) +
+                                if (counts.getValue(track.language) > 1) " · ${track.variant}" else "",
+                        hint = track.release.replace('_', ' ').takeIf { it.isNotBlank() },
+                        selected = onlineChoice == track,
+                        onClick = { onSelectOnline(track) },
+                    )
+                )
+            }
         }
     }
 }
@@ -2184,6 +2286,7 @@ private fun PlayerControls(
     ui: PlaybackUiState,
     clock: PlaybackClock,
     actions: List<PlayerAction>,
+    onHideControls: () -> Unit,
     onTogglePlay: () -> Unit,
     onSeekBack: () -> Unit,
     onSeekForward: () -> Unit,
@@ -2308,7 +2411,11 @@ private fun PlayerControls(
                             true
                         }
 
-                        Key.DirectionUp -> true
+                        Key.DirectionUp -> {
+                            onHideControls()
+                            true
+                        }
+
                         else -> false
                     }
                 }
@@ -2844,6 +2951,8 @@ private fun SettingsPanel(
     entries: List<MenuEntry>,
     focusRequester: FocusRequester,
     startSection: String?,
+    delaySeconds: Int,
+    onDelayChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val title = when (startSection) {
@@ -2905,6 +3014,7 @@ private fun SettingsPanel(
             style = MaterialTheme.typography.titleLarge,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
         )
+
         if (description != null) {
             Text(
                 text = description,
@@ -2914,8 +3024,17 @@ private fun SettingsPanel(
             )
         }
         Spacer(Modifier.height(6.dp))
+        val scroll = rememberScrollState()
+        val fade = remember(startSection, scroll) {
+            if (startSection == "sub") Modifier.scrollSoftEdgeFade(
+                top = 20.dp,
+                bottom = 20.dp,
+                topActive = { scroll.canScrollBackward },
+                bottomActive = { scroll.canScrollForward },
+            ) else Modifier
+        }
         Column(
-            modifier = Modifier.verticalScroll(rememberScrollState()),
+            modifier = Modifier.weight(1f, fill = false).then(fade).verticalScroll(scroll),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             visibleEntries.forEach { entry ->
@@ -2934,6 +3053,9 @@ private fun SettingsPanel(
                     )
                 }
             }
+        }
+        if (startSection == "sub" && visibleEntries.any { it.onClick != null && it.id != "sub_off" }) {
+            SubtitleDelayControls(delaySeconds, onDelayChange)
         }
     }
 }
@@ -2969,17 +3091,26 @@ private fun MenuRow(
                 .padding(horizontal = 12.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = entry.label,
-                color = if (focused || entry.selected) Palette.Text else Palette.Secondary,
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            val online = entry.id.startsWith("sub_web_")
+            Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                    text = entry.label,
+                    color = if (focused || entry.selected) Palette.Text else Palette.Secondary,
+                    style = MaterialTheme.typography.bodyLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (online && entry.hint != null) {
+                    Text(
+                        entry.hint, color = Palette.Secondary, style = MaterialTheme.typography.bodySmall,
+                        modifier = if (focused) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
             if (entry.selected) {
                 Box(Modifier.size(8.dp).clip(CircleShape).background(Palette.AccentHigh))
-            } else if (entry.hint != null) {
+            } else if (!online && entry.hint != null) {
                 Text(
                     text = entry.hint,
                     color = Palette.Muted,

@@ -493,9 +493,24 @@ private fun KawaRootContent() {
             }
         }
     } else {
+        val routeSourceId = when (current) {
+            is Route.Detail -> current.item.sourceId
+            is Route.Player -> current.media.sourceId
+        }
+        val routeSource = remember(routeSourceId, sourceRevision) { Sources.byId(routeSourceId) }
+        if (routeSource == null) {
+            LaunchedEffect(current) {
+                if (stack.lastOrNull() === current) {
+                    stack.clear()
+                    tab = Tab.HOME
+                }
+            }
+            return
+        }
         when (current) {
             is Route.Detail -> key(current.item.sourceId, current.item.id) {
                 DetailScreen(
+                    source = routeSource,
                     item = current.item,
                     stage = current.stage,
                     onStageChange = { newStage ->
@@ -520,6 +535,7 @@ private fun KawaRootContent() {
                 current.server.playUrl
             ) {
                 PlayerScreen(
+                    source = routeSource,
                     route = current,
                     onBack = popRoute,
                     onBackToOverview = {

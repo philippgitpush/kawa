@@ -1,0 +1,35 @@
+package com.philippgitpush.kawa.ui
+
+import android.content.Context
+import android.os.Looper
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.text.TextOutput
+
+@OptIn(UnstableApi::class)
+internal class SubtitleRenderers(context: Context) : DefaultRenderersFactory(context) {
+    /** Positive values show subtitles later. */
+    @Volatile
+    var delaySeconds: Int = 0
+
+    override fun buildTextRenderers(
+        context: Context,
+        output: TextOutput,
+        outputLooper: Looper,
+        extensionRendererMode: Int,
+        out: ArrayList<Renderer>,
+    ) {
+        val firstTextIndex = out.size
+        super.buildTextRenderers(context, output, outputLooper, extensionRendererMode, out)
+        for (index in firstTextIndex until out.size) {
+            val renderer = out[index]
+            out[index] = object : Renderer by renderer {
+                override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
+                    renderer.render(positionUs - delaySeconds * 1_000_000L, elapsedRealtimeUs)
+                }
+            }
+        }
+    }
+}

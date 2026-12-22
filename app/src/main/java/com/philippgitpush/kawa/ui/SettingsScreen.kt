@@ -65,6 +65,12 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -90,6 +96,7 @@ import com.philippgitpush.kawa.data.Sources
 import com.philippgitpush.kawa.data.Store
 import com.philippgitpush.kawa.data.UpdatePrefs
 import com.philippgitpush.kawa.data.t
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -314,11 +321,11 @@ fun SettingsScreen(
         buildSourcesFocusLayout(repoCount, sourceCount)
     }
 
-    generalController.itemIndices = remember { listOf(3, 4, 5, 7, 8) }
+    generalController.itemIndices = remember { listOf(3, 4, 5, 6, 8, 9) }
     sourcesController.itemIndices = sourceItemIndices
     advancedController.itemIndices = remember { listOf(1, 2, 3, 4, 6) }
     val generalCells = remember {
-        targetCells(generalController, computeGridCells(total = 9, fullWidth = setOf(0, 1, 2, 6)))
+        targetCells(generalController, computeGridCells(total = 10, fullWidth = setOf(0, 1, 2, 7)))
     }
     val advancedCells = remember {
         targetCells(advancedController, computeGridCells(total = 7, fullWidth = setOf(0, 5)))
@@ -623,6 +630,8 @@ fun SettingsScreen(
     var showCaptchaPreview by remember { mutableStateOf(false) }
     var showDnsPicker by remember { mutableStateOf(false) }
     var showLanguagePicker by remember { mutableStateOf(false) }
+    var showSubtitlePicker by remember { mutableStateOf(false) }
+    var subtitleLanguages by remember { mutableStateOf(Store.subtitleLanguages) }
     var forcedUpdate by remember { mutableStateOf<KawaUpdate?>(null) }
     val languageLabel = when (I18n.selected) {
         AppLanguage.SYSTEM -> "${t("settings.language.system")} (${systemLanguageName()})"
@@ -856,7 +865,7 @@ fun SettingsScreen(
                                 }
                                 item {
                                     SettingsActionRow(
-                                        title = t("common.language"),
+                                        title = t("settings.app_language"),
                                         subtitle = languageLabel,
                                         icon = KawaIcons.Language,
                                         selector = true,
@@ -882,6 +891,27 @@ fun SettingsScreen(
                                         },
                                     )
                                 }
+                                item {
+                                    SettingsActionRow(
+                                        title = t("settings.subtitles"),
+                                        subtitle = subtitleLanguages.sorted().joinToString { code ->
+                                            subtitleLanguageName(code, Locale.forLanguageTag(I18n.effectiveLanguage))
+                                        }
+                                            .ifEmpty { t("common.off") },
+                                        icon = KawaIcons.Language,
+                                        selector = true,
+                                        onClick = { showSubtitlePicker = true },
+                                        modifier = contentRowModifier(generalController, 3, generalCells)
+                                            .semantics(mergeDescendants = true) {
+                                                role = Role.Button
+                                                onClick { showSubtitlePicker = true; true }
+                                            },
+                                        focusRequester = generalController.requester(3),
+                                        onFocusChanged = { focused ->
+                                            onRowFocusChanged(generalController, 3, focused)
+                                        },
+                                    )
+                                }
                                 item(span = { GridItemSpan(maxLineSpan) }) {
                                     SettingsSectionLabel(
                                         t("settings.data_section"),
@@ -894,10 +924,10 @@ fun SettingsScreen(
                                         subtitle = t("settings.reset_continue_subtitle"),
                                         icon = KawaIcons.RewindBackward10,
                                         onClick = { pendingConfirm = ConfirmAction.RESET_PROGRESS },
-                                        modifier = contentRowModifier(generalController, 3, generalCells),
-                                        focusRequester = generalController.requester(3),
+                                        modifier = contentRowModifier(generalController, 4, generalCells),
+                                        focusRequester = generalController.requester(4),
                                         onFocusChanged = { focused ->
-                                            onRowFocusChanged(generalController, 3, focused)
+                                            onRowFocusChanged(generalController, 4, focused)
                                         },
                                     )
                                 }
@@ -907,10 +937,10 @@ fun SettingsScreen(
                                         subtitle = t("settings.clear_cache_subtitle"),
                                         icon = KawaIcons.Database,
                                         onClick = { pendingConfirm = ConfirmAction.CLEAR_CACHE },
-                                        modifier = contentRowModifier(generalController, 4, generalCells),
-                                        focusRequester = generalController.requester(4),
+                                        modifier = contentRowModifier(generalController, 5, generalCells),
+                                        focusRequester = generalController.requester(5),
                                         onFocusChanged = { focused ->
-                                            onRowFocusChanged(generalController, 4, focused)
+                                            onRowFocusChanged(generalController, 5, focused)
                                         },
                                     )
                                 }
@@ -1212,6 +1242,16 @@ fun SettingsScreen(
                 )
             }
 
+            if (showSubtitlePicker) {
+                SubtitleLanguageDialog(
+                    selected = subtitleLanguages,
+                    onChange = {
+                        Store.subtitleLanguages = it
+                        subtitleLanguages = it
+                    },
+                    onDismiss = { showSubtitlePicker = false },
+                )
+            }
             if (showLanguagePicker) {
                 LanguagePickerDialog(
                     selected = I18n.selected,
@@ -1570,6 +1610,160 @@ private fun systemLanguageName(): String =
     if (I18n.systemEffectiveLanguage == "de") t("settings.language.german") else t("settings.language.english")
 
 @Composable
+private fun SubtitleLanguageDialog(
+    selected: Set<String>,
+    onChange: (Set<String>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val options = remember {
+        listOf(
+            "de",
+            "en",
+            "fr",
+            "es",
+            "it",
+            "pt",
+            "nl",
+            "pl",
+            "tr",
+            "ar",
+            "hi",
+            "ja",
+            "ko",
+            "zh",
+            "ru",
+            "uk",
+            "sv",
+            "da",
+            "no",
+            "fi"
+        )
+    }
+    val locale = Locale.forLanguageTag(I18n.effectiveLanguage)
+    val first = remember { FocusRequester() }
+    val shape = RoundedCornerShape(16.dp)
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        ProvideKawaDensity {
+            val colors = KawaTheme.colors
+            ModalBackdrop(
+                onDismiss = onDismiss,
+                scrimColor = colors.window.copy(alpha = 0.72f),
+                contentAlignment = Alignment.Center,
+            ) { panel ->
+                Column(
+                    panel.width(420.dp).heightIn(max = 520.dp).clip(shape)
+                        .background(colors.window.copy(alpha = 0.97f))
+                        .border(1.dp, colors.outlineStrong, shape)
+                        .padding(16.dp),
+                ) {
+                    Text(
+                        t("settings.subtitles"), color = colors.textMuted, style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                    Text(
+                        t("settings.subtitles_hint"), color = colors.textSecondary,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 8.dp),
+                    )
+                    val listState = rememberLazyListState()
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.weight(1f, fill = false)
+                            .then(rememberSoftEdgeFade(listState, top = 20.dp, bottom = 20.dp)),
+                    ) {
+                        itemsIndexed(options, key = { _, code -> code }) { index, code ->
+                            val checked = code in selected
+                            val toggle = { onChange(if (checked) selected - code else selected + code) }
+                            LanguageOptionRow(
+                                title = subtitleLanguageName(code, locale),
+                                isSelected = checked,
+                                requester = if (index == 0) first else null,
+                                onSelect = toggle,
+                                modifier = Modifier.semantics(mergeDescendants = true) {
+                                    role = Role.Checkbox
+                                    toggleableState = ToggleableState(checked)
+                                    onClick { toggle(); true }
+                                },
+                            )
+                        }
+                    }
+                    PrimaryButton(
+                        text = t("common.done"),
+                        onClick = onDismiss,
+                        fillWidth = true,
+                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp).semantics(mergeDescendants = true) {
+                            role = Role.Button
+                            onClick { onDismiss(); true }
+                        },
+                    )
+                }
+                LaunchedEffect(Unit) { requestFocusNow(first, attempts = 24) }
+            }
+        }
+    }
+}
+
+private fun subtitleLanguageName(code: String, locale: Locale): String =
+    Locale.forLanguageTag(code).getDisplayLanguage(locale)
+
+@Composable
+private fun LanguageOptionRow(
+    title: String,
+    isSelected: Boolean,
+    onSelect: () -> Unit,
+    modifier: Modifier = Modifier,
+    detail: String? = null,
+    requester: FocusRequester? = null,
+) {
+    val colors = KawaTheme.colors
+    TvClickable(
+        onClick = onSelect,
+        modifier = modifier.fillMaxWidth(),
+        focusRequester = requester,
+    ) { focused ->
+        val itemShape = RoundedCornerShape(10.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(itemShape)
+                .background(if (focused) colors.surfaceFocused else Color.Transparent)
+                .then(
+                    if (focused) Modifier.border(2.dp, colors.focusRing, itemShape)
+                    else Modifier
+                )
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = if (focused || isSelected) colors.text else colors.textSecondary,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                )
+                if (detail != null) {
+                    Text(
+                        text = detail,
+                        color = colors.textMuted,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (isSelected) {
+                Icon(
+                    imageVector = KawaIcons.Check,
+                    contentDescription = t("common.selected"),
+                    tint = colors.accent,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun LanguagePickerDialog(
     selected: AppLanguage,
     onSelect: (AppLanguage) -> Unit,
@@ -1610,62 +1804,21 @@ private fun LanguagePickerDialog(
                         .padding(16.dp),
                 ) {
                     Text(
-                        text = t("common.language"),
+                        text = t("settings.app_language"),
                         color = colors.textMuted,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                     options.forEach { (option, titleKey, detailKey) ->
-                        val isSelected = option == selected
-                        TvClickable(
-                            onClick = { onSelect(option) },
-                            modifier = Modifier.fillMaxWidth(),
-                            focusRequester = requesters[option],
-                        ) { focused ->
-                            val itemShape = RoundedCornerShape(10.dp)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(itemShape)
-                                    .background(if (focused) colors.surfaceFocused else Color.Transparent)
-                                    .then(
-                                        if (focused) Modifier.border(2.dp, colors.focusRing, itemShape)
-                                        else Modifier
-                                    )
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        text = if (option == AppLanguage.SYSTEM) {
-                                            "${t(titleKey)} (${systemLanguageName()})"
-                                        } else {
-                                            t(titleKey)
-                                        },
-                                        color = if (focused || isSelected) colors.text else colors.textSecondary,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        maxLines = 1,
-                                    )
-                                    if (detailKey != null) {
-                                        Text(
-                                            text = t(detailKey),
-                                            color = colors.textMuted,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = KawaIcons.Check,
-                                        contentDescription = t("common.selected"),
-                                        tint = colors.accent,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                        }
+                        LanguageOptionRow(
+                            title = if (option == AppLanguage.SYSTEM) {
+                                "${t(titleKey)} (${systemLanguageName()})"
+                            } else t(titleKey),
+                            detail = detailKey?.let { t(it) },
+                            isSelected = option == selected,
+                            requester = requesters[option],
+                            onSelect = { onSelect(option) },
+                        )
                     }
                 }
             }

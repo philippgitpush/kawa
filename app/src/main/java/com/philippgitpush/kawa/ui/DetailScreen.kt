@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -90,7 +91,7 @@ import com.philippgitpush.kawa.data.MediaInfo
 import com.philippgitpush.kawa.data.MediaSummary
 import com.philippgitpush.kawa.data.ProgressEntry
 import com.philippgitpush.kawa.data.ServerCache
-import com.philippgitpush.kawa.data.Sources
+import com.philippgitpush.kawa.data.Source
 import com.philippgitpush.kawa.data.Store
 import com.philippgitpush.kawa.data.StreamServer
 import com.philippgitpush.kawa.data.Trailers
@@ -163,14 +164,14 @@ private val DialogShape = RoundedCornerShape(16.dp)
 
 @Composable
 fun DetailScreen(
+    source: Source,
     item: MediaSummary,
     stage: DetailStage = DetailStage.OVERVIEW,
     onStageChange: (DetailStage) -> Unit = {},
     onBack: () -> Unit,
     onPlay: (Route.Player) -> Unit,
 ) {
-    val sourceRevision = Sources.revision
-    val source = remember(item.sourceId, sourceRevision) { Sources.byId(item.sourceId) ?: Sources.all.first() }
+
     val cacheKey = item.sourceId + "|" + item.id
     val memory = remember(cacheKey) { DetailMemory.forKey(cacheKey) }
     var details by remember { mutableStateOf(UiCache.details[cacheKey]) }
@@ -1296,7 +1297,7 @@ internal fun rememberSoftEdgeFade(
     }
 }
 
-private fun Modifier.scrollSoftEdgeFade(
+internal fun Modifier.scrollSoftEdgeFade(
     top: Dp,
     bottom: Dp,
     topActive: () -> Boolean,
@@ -1412,8 +1413,7 @@ private fun DetailHero(
             }
         }
     }
-    val genres = remember(d.genres) { d.genres.take(4) }
-    val extraGenres = remember(d.genres) { (d.genres.size - 4).coerceAtLeast(0) }
+
     Column(Modifier.fillMaxWidth()) {
         AnimatedVisibility(
             visible = !expanded,
@@ -1492,14 +1492,25 @@ private fun DetailHero(
                 }
             }
         }
-        if (genres.isNotEmpty()) {
+        if (d.genres.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                genres.forEach { InfoChip(it) }
-                if (extraGenres > 0) InfoChip("+$extraGenres")
+            if (expanded) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    d.genres.forEach { InfoChip(it) }
+                }
+            } else {
+                val genres = remember(d.genres) { d.genres.take(6) }
+                val extraGenres = d.genres.size - genres.size
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    genres.forEach { InfoChip(it) }
+                    if (extraGenres > 0) InfoChip("+$extraGenres")
+                }
             }
         }
         if (!d.overview.isNullOrBlank()) {
@@ -2165,13 +2176,25 @@ private fun PlaySheet(
     val langServers = remember(servers, selectedLang) {
         servers.filter { selectedLang == null || it.languageLabel == selectedLang.label }
     }
-    val preferred = remember(langServers) { langServers.firstOrNull() }
+    val serverRows = remember(langServers) {
+        val occurrences = mutableMapOf<StreamServer, Int>()
+        langServers.map { server ->
+            // Equal entries still need separate lazy slots and focus targets.
+            val occurrence = occurrences[server] ?: 0
+            occurrences[server] = occurrence + 1
+            val key = org.json.JSONArray()
+                .put(server.provider).put(server.language).put(server.languageKind.name)
+                .put(server.languageLabel).put(server.playUrl).put(server.refererPath)
+                .put(server.quality ?: org.json.JSONObject.NULL).put(occurrence).toString()
+            key to server
+        }
+    }
+    val preferredKey = serverRows.firstOrNull()?.first
     val serverListState = rememberLazyListState()
     val retryFocus = remember { FocusRequester() }
     val serverRequesters = remember(servers) { HashMap<String, FocusRequester>() }
-    fun serverKey(server: StreamServer): String = server.provider + "|" + server.playUrl.take(32)
-    fun serverRequester(server: StreamServer): FocusRequester =
-        serverRequesters.getOrPut(serverKey(server)) { FocusRequester() }
+    fun serverRequester(key: String): FocusRequester =
+        serverRequesters.getOrPut(key) { FocusRequester() }
 
     // Only take focus once per load/result; changing the language must never steal focus from a chip.
     var resultFocusDone by remember { mutableStateOf(false) }
@@ -2185,7 +2208,7 @@ private fun PlaySheet(
                     requestFocusRetry(retryFocus, attempts = 4, delayMs = 60)
             if (ok) resultFocusDone = true
         } else if (servers.isNotEmpty()) {
-            val target = preferred?.let { serverRequester(it) } ?: focusRequester
+            val target = preferredKey?.let { serverRequester(it) } ?: focusRequester
             val ok = requestFocusNow(target, attempts = 20) ||
                     requestFocusRetry(target, attempts = 4, delayMs = 60)
             if (ok) resultFocusDone = true
@@ -2295,15 +2318,15 @@ private fun PlaySheet(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 items(
-                                    langServers,
-                                    key = { serverKey(it) },
+                                    serverRows,
+                                    key = { it.first },
                                     contentType = { "server" },
-                                ) { server ->
+                                ) { (serverKey, server) ->
                                     ChoiceChip(
                                         text = server.displayLabel,
-                                        selected = preferred === server,
+                                        selected = preferredKey == serverKey,
                                         onClick = { onPick(server) },
-                                        focusRequester = serverRequester(server),
+                                        focusRequester = serverRequester(serverKey),
                                     )
                                 }
                             }

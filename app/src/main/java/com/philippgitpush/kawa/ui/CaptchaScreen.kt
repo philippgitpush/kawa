@@ -22,6 +22,11 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import androidx.compose.runtime.key
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -162,7 +167,8 @@ fun CaptchaScreen(
 ) {
     val state by session.state.collectAsState()
     val autoFailed by session.autoFailed.collectAsState()
-    val showManual = autoFailed || state is CaptchaState.Failed
+    var browserFailed by remember(session.id) { mutableStateOf(false) }
+    val showManual = !browserFailed && (autoFailed || state is CaptchaState.Failed)
     val lifecycleOwner = LocalLifecycleOwner.current
     val alternatives = remember(serverOptions, currentServer, onSelectServer) {
         if (onSelectServer == null) emptyList()
@@ -190,7 +196,7 @@ fun CaptchaScreen(
     val switchFocus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     val contentReturn = LocalContentFocusReturn.current
-    val retryVisible = state is CaptchaState.Failed
+    val retryVisible = !browserFailed && state is CaptchaState.Failed
     val actionFocuses = buildList {
         if (retryVisible) add(retryFocus)
         if (switchVisible) add(switchFocus)
@@ -202,10 +208,10 @@ fun CaptchaScreen(
     var focusedAction by remember { mutableStateOf(cancelIndex) }
     val context = LocalContext.current
     val control = remember(session.id) { WebCaptchaControl() }
-    var webView by remember { mutableStateOf<WebView?>(null) }
+    var webView by remember(session.id) { mutableStateOf<WebView?>(null) }
     var pageLoaded by remember(session.id) { mutableStateOf(false) }
 
-    DisposableEffect(session.id) {
+    if (!browserFailed) DisposableEffect(session.id) {
         CaptchaRemote.register(session.id, control)
         onDispose {
             CaptchaRemote.unregister(session.id)
@@ -216,13 +222,15 @@ fun CaptchaScreen(
 
     LaunchedEffect(webView, session.id) {
         val wv = webView ?: return@LaunchedEffect
-        control.webView = wv
         // Give the page time to render/run its JS, then let the player probe silently.
         delay(1500)
+        if (control.webView !== wv) return@LaunchedEffect
         session.requestProbe()
         delay(2200)
+        if (control.webView !== wv) return@LaunchedEffect
         session.requestProbe()
         delay(3000)
+        if (control.webView !== wv) return@LaunchedEffect
         if (session.state.value is CaptchaState.Pending) session.setAutoFailed(true)
     }
 
@@ -239,7 +247,7 @@ fun CaptchaScreen(
         var lastH = 0
         var tick = 0
         try {
-            while (isActive) {
+            while (isActive && control.webView === wv) {
                 if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                     delay(200)
                     continue
@@ -271,14 +279,16 @@ fun CaptchaScreen(
                                 )
                             ) jpegOut.toByteArray() else null
                         }
+                        if (control.webView !== wv) break
                         if (jpeg != null) control.publish(jpeg, w, h)
                     }
                 }
+                if (control.webView !== wv) break
                 val maintenanceEvery = if (watching) 2 else 8
                 if (tick % 4 == 0 && syncWebViewCookies(wv, session, control)) {
                     session.requestProbe()
                 }
-                if (tick % maintenanceEvery == 0) extractWebStreamUrl(wv, session)
+                if (tick % maintenanceEvery == 0) extractWebStreamUrl(wv, session, control)
                 tick++
                 // Low frame rate keeps slow TVs cool; the remote is for tapping, not video watching.
                 val elapsed = SystemClock.uptimeMillis() - started
@@ -291,12 +301,12 @@ fun CaptchaScreen(
 
     LaunchedEffect(state, webView) {
         val wv = webView ?: return@LaunchedEffect
-        if (state is CaptchaState.Solving) syncWebViewCookies(wv, session, control)
+        if (control.webView === wv && state is CaptchaState.Solving) syncWebViewCookies(wv, session, control)
     }
 
-    LaunchedEffect(showManual, state, switchVisible) {
+    LaunchedEffect(showManual, state, switchVisible, browserFailed) {
         when {
-            state is CaptchaState.Failed -> {
+            retryVisible -> {
                 focusedAction = retryIndex
                 if (!requestFocusNow(retryFocus, attempts = 12)) {
                     focusedAction = cancelIndex
@@ -317,7 +327,7 @@ fun CaptchaScreen(
     // right must come back to the captcha actions instead of dropping focus.
     SideEffect {
         contentReturn?.onReturnFocus = {
-            val target = if (state is CaptchaState.Failed) retryFocus else cancelFocus
+            val target = if (retryVisible) retryFocus else cancelFocus
             focusedAction = actionFocuses.indexOf(target).let { if (it < 0) cancelIndex else it }
             scope.launch { requestFocusNow(target, attempts = 10) }
             true
@@ -370,7 +380,15 @@ fun CaptchaScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.width(380.dp),
             ) {
-                if (!showManual && state !is CaptchaState.Success) {
+                if (browserFailed && state !is CaptchaState.Success) {
+                    Text(
+                        text = t("captcha.browser_unavailable"),
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        color = Palette.Text,
+                        style = MaterialTheme.typography.titleMedium,
+                        textAlign = TextAlign.Center,
+                    )
+                } else if (!showManual && state !is CaptchaState.Success) {
                     AutoVerifyPanel(
                         pageLoaded = pageLoaded,
                         solving = state is CaptchaState.Solving,
@@ -506,48 +524,61 @@ fun CaptchaScreen(
                 }
             }
 
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = t("captcha.virtual_browser"),
-                    color = if (!showManual && state !is CaptchaState.Success) Palette.AccentHigh else Palette.Muted,
-                    style = MaterialTheme.typography.labelMedium,
-                )
-                Spacer(Modifier.height(8.dp))
-                // Exact 9:16 portrait viewport so the phone presents it like a mobile browser.
-                Box(
-                    modifier = Modifier
-                        .width(225.dp)
-                        .height(400.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color.Black)
-                        .border(
-                            1.dp,
-                            if (!showManual) Palette.AccentHigh.copy(alpha = 0.55f) else Palette.HairlineStrong,
-                            RoundedCornerShape(10.dp),
-                        ),
-                ) {
-                    AndroidView(
-                        factory = { ctx ->
-                            createCaptchaWebView(
-                                ctx,
-                                session,
-                                control,
-                                onPageState = { loaded -> pageLoaded = loaded }) { wv ->
-                                webView = wv
-                            }
-                        },
-                        update = { it.settings.userAgentString = Net.UA },
-                        onRelease = { wv ->
-                            runCatching {
-                                wv.stopLoading()
-                                wv.loadUrl("about:blank")
-                                wv.removeAllViews()
-                                wv.destroy()
-                            }
-                            if (webView === wv) webView = null
-                        },
-                        modifier = Modifier.fillMaxSize(),
+            if (!browserFailed) key(session.id) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = t("captcha.virtual_browser"),
+                        color = if (!showManual && state !is CaptchaState.Success) Palette.AccentHigh else Palette.Muted,
+                        style = MaterialTheme.typography.labelMedium,
                     )
+                    Spacer(Modifier.height(8.dp))
+                    // Exact 9:16 portrait viewport so the phone presents it like a mobile browser.
+                    Box(
+                        modifier = Modifier
+                            .width(225.dp)
+                            .height(400.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.Black)
+                            .border(
+                                1.dp,
+                                if (!showManual) Palette.AccentHigh.copy(alpha = 0.55f) else Palette.HairlineStrong,
+                                RoundedCornerShape(10.dp),
+                            ),
+                    ) {
+                        AndroidView(
+                            factory = { ctx ->
+                                FrameLayout(ctx).apply {
+                                    runCatching {
+                                        val wv = WebView(ctx)
+                                        webView = wv
+                                        control.webView = wv
+                                        addView(wv)
+                                        configureCaptchaWebView(
+                                            wv, session, control,
+                                            onPageState = { pageLoaded = it },
+                                            onFailure = {
+                                                releaseBrowser(it, control)
+                                                webView = null
+                                                browserFailed = true
+                                            },
+                                        )
+                                    }.onFailure { error ->
+                                        Log.w("KawaCaptcha", "Browser initialization failed", error)
+                                        webView?.let { releaseBrowser(it, control) }
+                                        webView = null
+                                        browserFailed = true
+                                    }
+                                }
+                            },
+                            onRelease = { host ->
+                                (host.getChildAt(0) as? WebView)?.let { wv ->
+                                    host.releaseBrowser(wv, control)
+                                    if (webView === wv) webView = null
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
             }
         }
@@ -846,14 +877,20 @@ private fun buildAdBlockJs(targetHost: String): String {
     """.trimIndent()
 }
 
-private fun createCaptchaWebView(
-    ctx: Context,
+private fun FrameLayout.releaseBrowser(wv: WebView, control: WebCaptchaControl) {
+    // Invalidate callbacks before removal. A dead renderer cannot navigate to about:blank.
+    if (control.webView === wv) control.detach()
+    runCatching { removeView(wv) }
+    runCatching { wv.destroy() }
+}
+
+private fun configureCaptchaWebView(
+    wv: WebView,
     session: CaptchaSession,
     control: WebCaptchaControl,
     onPageState: (Boolean) -> Unit,
-    onCreated: (WebView) -> Unit,
-): WebView {
-    val wv = WebView(ctx)
+    onFailure: (WebView) -> Unit,
+) {
     // The on-screen browser is a small 225dp viewport, so at the device's default density pages
     // get a ~191 CSS px mobile width and render huge/clipped. 50% gives a phone-like ~384 CSS px
     // layout width; the rendered pixels still fill the same box.
@@ -910,7 +947,13 @@ private fun createCaptchaWebView(
         }
     }
     wv.webViewClient = object : WebViewClient() {
+        override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+            if (control.webView === view) onFailure(view)
+            return true
+        }
+
         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+            if (control.webView !== wv) return
             super.onPageStarted(view, url, favicon)
             if (!url.isNullOrBlank()) currentPageUrl.set(url)
             Log.i("KawaCaptcha", "webview start $url")
@@ -922,6 +965,7 @@ private fun createCaptchaWebView(
         }
 
         override fun onPageFinished(view: WebView?, url: String?) {
+            if (control.webView !== wv) return
             super.onPageFinished(view, url)
             if (!url.isNullOrBlank()) currentPageUrl.set(url)
             Log.i("KawaCaptcha", "webview finish $url")
@@ -930,9 +974,10 @@ private fun createCaptchaWebView(
                 syncWebViewCookies(view, session, control)
                 runCatching { view.evaluateJavascript(adBlockJs, null) }
                 session.requestProbe()
-                view.postDelayed({ session.requestProbe() }, 900L)
-                view.postDelayed({ session.requestProbe() }, 2300L)
+                view.postDelayed({ if (control.webView === wv) session.requestProbe() }, 900L)
+                view.postDelayed({ if (control.webView === wv) session.requestProbe() }, 2300L)
                 view.postDelayed({
+                    if (control.webView !== wv) return@postDelayed
                     if (session.state.value is CaptchaState.Pending) session.setAutoFailed(true)
                 }, CAPTCHA_AUTO_FALLBACK_PAGE_MS)
             }
@@ -996,7 +1041,8 @@ private fun createCaptchaWebView(
             val isMedia = path.contains(".m3u8") || path.contains(".mp4")
             if (isMedia && WebBridge.resolve(session.targetUrl) == null && isRemoteHttpUrl(uri.toString())) {
                 val referer = currentPageUrl.get()?.takeIf { isHttpUrl(it) } ?: session.targetUrl
-                runCatching {
+                control.postIfActive(wv) {
+                    if (WebBridge.resolve(session.targetUrl) != null) return@postIfActive
                     Log.i("KawaCaptcha", "captured media request host=$host")
                     WebBridge.publish(
                         session.targetUrl,
@@ -1013,11 +1059,8 @@ private fun createCaptchaWebView(
             return null
         }
     }
-    control.webView = wv
-    onCreated(wv)
-    val safeTarget = session.targetUrl.takeIf { isSafeWebUrl(it) }
-    if (safeTarget != null) runCatching { wv.loadUrl(safeTarget) }
-    return wv
+    require(isSafeWebUrl(session.targetUrl))
+    wv.loadUrl(session.targetUrl)
 }
 
 private fun Context.findActivity(): Activity? {
@@ -1083,37 +1126,40 @@ private fun parseJsUrl(raw: String): String? =
         ?.trim()
         ?.takeIf { isRemoteHttpUrl(it) }
 
-private fun extractWebStreamUrl(wv: WebView, session: CaptchaSession) {
+private fun extractWebStreamUrl(wv: WebView, session: CaptchaSession, control: WebCaptchaControl) {
     val job = runCatching {
         wv.evaluateJavascript(
             "(function(){var v=document.querySelector('video');if(!v)return '';var s=v.currentSrc||v.src||'';if(!s){var so=document.querySelector('video source');if(so)s=so.src||'';}return s;})()"
         ) { raw ->
+            if (control.webView !== wv) return@evaluateJavascript
             val src = parseJsUrl(raw)
-            if (src != null) publishWebStreamUrl(wv, session, src) else extractWebStreamUrlFromHtml(wv, session)
+            if (src != null) publishWebStreamUrl(wv, session, src) else extractWebStreamUrlFromHtml(wv, session, control)
         }
     }
-    if (job.isFailure) extractWebStreamUrlFromHtml(wv, session)
+    if (job.isFailure) extractWebStreamUrlFromHtml(wv, session, control)
 }
 
-private fun extractWebStreamUrlFromHtml(wv: WebView, session: CaptchaSession) {
+private fun extractWebStreamUrlFromHtml(wv: WebView, session: CaptchaSession, control: WebCaptchaControl) {
     if (WebBridge.resolve(session.targetUrl) != null) return
     val job = runCatching {
         wv.evaluateJavascript(
             "(function(){var h=document.documentElement?document.documentElement.innerHTML:'';var m=h.match(/sources\\s*:\\s*\\[\\s*\\{[^}]*?file\\s*:\\s*['\"]([^'\"]+)['\"]/i);if(m&&/^https?:\\/\\//i.test(m[1]))return m[1];var n=h.match(/https?:\\/\\/[^'\"\\\\\\s<>]+?\\.m3u8[^'\"\\\\\\s<>]*/i);return n?n[0]:'';})()"
         ) { raw ->
+            if (control.webView !== wv) return@evaluateJavascript
             val src = parseJsUrl(raw)
-            if (src != null) publishWebStreamUrl(wv, session, src) else extractWebStreamUrlFromJson(wv, session)
+            if (src != null) publishWebStreamUrl(wv, session, src) else extractWebStreamUrlFromJson(wv, session, control)
         }
     }
-    if (job.isFailure) extractWebStreamUrlFromJson(wv, session)
+    if (job.isFailure) extractWebStreamUrlFromJson(wv, session, control)
 }
 
-private fun extractWebStreamUrlFromJson(wv: WebView, session: CaptchaSession) {
+private fun extractWebStreamUrlFromJson(wv: WebView, session: CaptchaSession, control: WebCaptchaControl) {
     if (WebBridge.resolve(session.targetUrl) != null) return
     runCatching {
         wv.evaluateJavascript(
             "(function(){var out=[];var els=document.querySelectorAll('script[type=\"application/json\"]');for(var i=0;i<els.length&&i<8;i++){out.push((els[i].textContent||'').trim());}return JSON.stringify(out);})()"
         ) { raw ->
+            if (control.webView !== wv) return@evaluateJavascript
             val text = runCatching { org.json.JSONTokener(raw).nextValue() as? String }.getOrNull()
                 ?: return@evaluateJavascript
             val arr = runCatching { org.json.JSONArray(text) }.getOrNull() ?: return@evaluateJavascript
@@ -1193,8 +1239,13 @@ private class WebCaptchaControl : CaptchaRemoteControl {
         return true
     }
 
+    fun postIfActive(wv: WebView, action: () -> Unit) {
+        handler.post { if (webView === wv) runCatching(action) }
+    }
+
     fun detach() {
-        handler.post { webView = null }
+        webView = null
+        handler.removeCallbacksAndMessages(null)
         lastDemandAt = 0L
         syncedCookies.clear()
         lock.withLock {
@@ -1234,6 +1285,7 @@ private class WebCaptchaControl : CaptchaRemoteControl {
             runCatching { wv.dispatchTouchEvent(down) }
             down.recycle()
             handler.postDelayed({
+                if (webView !== wv) return@postDelayed
                 val upTime = SystemClock.uptimeMillis()
                 val up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, x, y, 0)
                 runCatching { wv.dispatchTouchEvent(up) }
