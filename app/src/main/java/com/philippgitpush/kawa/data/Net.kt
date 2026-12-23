@@ -343,7 +343,18 @@ object Net {
         suspendCancellableCoroutine<RawResponse> { cont ->
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) = cont.resumeWithException(e)
+                override fun onFailure(call: Call, e: IOException) {
+                    runCatching {
+                        val host = runCatching { call.request().url.host }.getOrDefault("")
+                        ErrorReports.report(
+                            "network",
+                            "${e.javaClass.simpleName}: ${e.message}",
+                            e,
+                            mapOf("host" to host),
+                        )
+                    }
+                    cont.resumeWithException(e)
+                }
 
                 override fun onResponse(call: Call, response: Response) {
                     cont.resumeWith(runCatching { response.use { it.readRaw() } })

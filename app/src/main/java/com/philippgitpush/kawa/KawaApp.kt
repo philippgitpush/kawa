@@ -12,6 +12,7 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
 
 import com.philippgitpush.kawa.data.DnsSettings
+import com.philippgitpush.kawa.data.ErrorReports
 import com.philippgitpush.kawa.data.I18n
 import com.philippgitpush.kawa.data.Net
 import com.philippgitpush.kawa.data.PerfOverlayPrefs
@@ -38,6 +39,7 @@ class KawaApp : Application(), SingletonImageLoader.Factory {
         I18n.init(this)
         UiSounds.init(this)
         Net.init(this)
+        runCatching { ErrorReports.installCrashHandler() }
         // Disk/prefs/client setup stays off the main thread; StoreGate initializes the store
         // before preparing it, so no screen can touch Store before init completes.
         ioScope.launch {
@@ -46,6 +48,7 @@ class KawaApp : Application(), SingletonImageLoader.Factory {
             runCatching { DnsSettings.load() }
             runCatching { PerfOverlayPrefs.load() }
             runCatching { RequestOverlayPrefs.load() }
+            runCatching { ErrorReports.load() }
             runCatching { UpdatePrefs.load() }
             // Warm the image loader and cover client on a low-priority worker so disk-cache
             // journal setup and TLS/client construction don't hitch the first cover row.

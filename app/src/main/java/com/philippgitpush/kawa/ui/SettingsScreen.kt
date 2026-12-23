@@ -84,6 +84,7 @@ import com.philippgitpush.kawa.data.AppLanguage
 import com.philippgitpush.kawa.data.DnsSettings
 import com.philippgitpush.kawa.data.I18n
 import com.philippgitpush.kawa.data.Net
+import com.philippgitpush.kawa.data.ErrorReports
 import com.philippgitpush.kawa.data.PerfOverlayPrefs
 import com.philippgitpush.kawa.data.RequestOverlayPrefs
 import com.philippgitpush.kawa.data.ServerCache
@@ -323,12 +324,12 @@ fun SettingsScreen(
 
     generalController.itemIndices = remember { listOf(3, 4, 5, 6, 8, 9) }
     sourcesController.itemIndices = sourceItemIndices
-    advancedController.itemIndices = remember { listOf(1, 2, 3, 4, 6) }
+    advancedController.itemIndices = remember { listOf(1, 2, 3, 4, 5, 7) }
     val generalCells = remember {
         targetCells(generalController, computeGridCells(total = 10, fullWidth = setOf(0, 1, 2, 7)))
     }
     val advancedCells = remember {
-        targetCells(advancedController, computeGridCells(total = 7, fullWidth = setOf(0, 5)))
+        targetCells(advancedController, computeGridCells(total = 8, fullWidth = setOf(0, 6)))
     }
 
     var repoUrl by remember { mutableStateOf("") }
@@ -642,6 +643,8 @@ fun SettingsScreen(
     val overlayEnabled = PerfOverlayPrefs.enabled.value
     RequestOverlayPrefs.load()
     val requestOverlayEnabled = RequestOverlayPrefs.enabled.value
+    ErrorReports.load()
+    val errorReportsEnabled = ErrorReports.enabled.value
     UpdatePrefs.load()
     val simulateUpdateEnabled = UpdatePrefs.simulateEnabled.value
     SkipIntroPrefs.load()
@@ -662,7 +665,7 @@ fun SettingsScreen(
         when (restoreFocusTarget) {
             RestoreFocusTarget.CAPTCHA -> {
                 activeTab = SettingsTab.ADVANCED
-                advancedController.focusIndex(4)
+                advancedController.focusIndex(5)
             }
 
             null -> when (lastArea) {
@@ -1141,6 +1144,20 @@ fun SettingsScreen(
                                 }
                                 item {
                                     SettingsActionRow(
+                                        title = t("settings.error_reports"),
+                                        subtitle = t("settings.error_reports_subtitle"),
+                                        icon = KawaIcons.AlertTriangle,
+                                        checked = errorReportsEnabled,
+                                        onClick = { ErrorReports.setEnabled(!errorReportsEnabled) },
+                                        modifier = contentRowModifier(advancedController, 2, advancedCells),
+                                        focusRequester = advancedController.requester(2),
+                                        onFocusChanged = { focused ->
+                                            onRowFocusChanged(advancedController, 2, focused)
+                                        },
+                                    )
+                                }
+                                item {
+                                    SettingsActionRow(
                                         title = t("settings.simulate_update"),
                                         subtitle = t("settings.simulate_update_subtitle"),
                                         icon = KawaIcons.AlertTriangle,
@@ -1150,10 +1167,10 @@ fun SettingsScreen(
                                             UpdatePrefs.setSimulateEnabled(next)
                                             scope.launch { AppUpdater.checkNow(context, simulate = next) }
                                         },
-                                        modifier = contentRowModifier(advancedController, 2, advancedCells),
-                                        focusRequester = advancedController.requester(2),
+                                        modifier = contentRowModifier(advancedController, 3, advancedCells),
+                                        focusRequester = advancedController.requester(3),
                                         onFocusChanged = { focused ->
-                                            onRowFocusChanged(advancedController, 2, focused)
+                                            onRowFocusChanged(advancedController, 3, focused)
                                         },
                                     )
                                 }
@@ -1176,10 +1193,10 @@ fun SettingsScreen(
                                                 }
                                             }
                                         },
-                                        modifier = contentRowModifier(advancedController, 3, advancedCells),
-                                        focusRequester = advancedController.requester(3),
+                                        modifier = contentRowModifier(advancedController, 4, advancedCells),
+                                        focusRequester = advancedController.requester(4),
                                         onFocusChanged = { focused ->
-                                            onRowFocusChanged(advancedController, 3, focused)
+                                            onRowFocusChanged(advancedController, 4, focused)
                                         },
                                     )
                                 }
@@ -1198,10 +1215,10 @@ fun SettingsScreen(
                                             restoreFocusTarget = RestoreFocusTarget.CAPTCHA
                                             showCaptchaPreview = true
                                         },
-                                        modifier = contentRowModifier(advancedController, 4, advancedCells),
-                                        focusRequester = advancedController.requester(4),
+                                        modifier = contentRowModifier(advancedController, 5, advancedCells),
+                                        focusRequester = advancedController.requester(5),
                                         onFocusChanged = { focused ->
-                                            onRowFocusChanged(advancedController, 4, focused)
+                                            onRowFocusChanged(advancedController, 5, focused)
                                         },
                                     )
                                 }

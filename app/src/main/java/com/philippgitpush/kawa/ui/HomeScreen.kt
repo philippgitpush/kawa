@@ -57,6 +57,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.philippgitpush.kawa.KawaApp
 import com.philippgitpush.kawa.data.AppUpdater
+import com.philippgitpush.kawa.data.ErrorReports
 import com.philippgitpush.kawa.data.HomeFeed
 import com.philippgitpush.kawa.data.I18n
 import com.philippgitpush.kawa.data.HomeRow
@@ -423,6 +424,12 @@ fun HomeScreen(
                         resumeEntry = null
                     }
                         .onFailure {
+                            ErrorReports.report(
+                                "open_player",
+                                it.message ?: it.javaClass.simpleName,
+                                it,
+                                mapOf("source" to source.id),
+                            )
                             resumeError = it.message ?: t("common.playback_start_failed")
                         }
                     resumeBusy = false
@@ -469,6 +476,12 @@ fun HomeScreen(
                 feed = it
             }
             .onFailure {
+                ErrorReports.report(
+                    "home",
+                    it.message ?: it.javaClass.simpleName,
+                    it,
+                    mapOf("source" to source.id),
+                )
                 val stale = withContext(Dispatchers.IO) { Store.loadFeedCache(source.id, 0) }
                     ?: UiCache.feeds[source.id]?.feed
                 if (stale != null) {

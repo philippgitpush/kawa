@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.philippgitpush.kawa.data.ContentCache
+import com.philippgitpush.kawa.data.ErrorReports
 import com.philippgitpush.kawa.data.GenreRef
 import com.philippgitpush.kawa.data.I18n
 import com.philippgitpush.kawa.data.MediaKind
@@ -433,6 +434,12 @@ fun SearchScreen(
                     }
                 }
             }.getOrElse {
+                ErrorReports.report(
+                    "search",
+                    it.message ?: it.javaClass.simpleName,
+                    it,
+                    mapOf("source" to source.id, "query" to q.take(80)),
+                )
                 error = it.message ?: t("search.failed")
                 MediaPage(emptyList(), 1, false)
             }
@@ -472,6 +479,12 @@ fun SearchScreen(
                     }
                 }
             }.getOrElse {
+                ErrorReports.report(
+                    "genre",
+                    it.message ?: it.javaClass.simpleName,
+                    it,
+                    mapOf("source" to source.id, "genre" to genre.id),
+                )
                 error = it.message ?: t("search.category_failed")
                 MediaPage(emptyList(), 1, false)
             }
@@ -584,6 +597,12 @@ fun SearchScreen(
                         resultController.focus(lastIndex, scope)
                     }
                 }.onFailure {
+                    ErrorReports.report(
+                        "search_more",
+                        it.message ?: it.javaClass.simpleName,
+                        it,
+                        mapOf("source" to source.id, "page" to nextPage.toString()),
+                    )
                     loadMoreError = it.message ?: t("search.load_more_failed")
                 }
                 loadingMore = false

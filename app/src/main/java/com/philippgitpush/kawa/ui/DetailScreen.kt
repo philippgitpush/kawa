@@ -82,6 +82,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import com.philippgitpush.kawa.data.ContentCache
+import com.philippgitpush.kawa.data.ErrorReports
 import com.philippgitpush.kawa.data.EpisodeArt
 import com.philippgitpush.kawa.data.EpisodeItem
 import com.philippgitpush.kawa.data.I18n
@@ -270,6 +271,12 @@ fun DetailScreen(
                 details = next
             }
             .onFailure {
+                ErrorReports.report(
+                    "details",
+                    it.message ?: it.javaClass.simpleName,
+                    it,
+                    mapOf("source" to item.sourceId),
+                )
                 if (details == null) error =
                     it.message ?: t("detail.load_failed")
             }
@@ -355,6 +362,12 @@ fun DetailScreen(
                         episodesSeasonId = seasonId
                     }
                     .onFailure {
+                        ErrorReports.report(
+                            "episodes",
+                            it.message ?: it.javaClass.simpleName,
+                            it,
+                            mapOf("source" to item.sourceId),
+                        )
                         episodes = emptyList()
                         episodesSeasonId = seasonId
                         episodesError =
@@ -851,6 +864,12 @@ fun DetailScreen(
                     }
                 }
                 .onFailure {
+                    ErrorReports.report(
+                        "servers",
+                        it.message ?: it.javaClass.simpleName,
+                        it,
+                        mapOf("source" to item.sourceId),
+                    )
                     sheetError = it.message ?: t("stream.list_load_failed")
                 }
             sheetLoading = false

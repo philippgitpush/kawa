@@ -107,6 +107,8 @@ import com.philippgitpush.kawa.data.CaptchaRemoteControl
 import com.philippgitpush.kawa.data.CaptchaBroker
 import com.philippgitpush.kawa.data.CaptchaSession
 import com.philippgitpush.kawa.data.CaptchaState
+import com.philippgitpush.kawa.data.DnsSettings
+import com.philippgitpush.kawa.data.ErrorReports
 import com.philippgitpush.kawa.data.LocalWebServer
 import com.philippgitpush.kawa.data.Net
 import com.philippgitpush.kawa.data.Store
@@ -518,7 +520,8 @@ fun CaptchaScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.layout { measurable, constraints ->
                         val gap = if (showManual) 0 else 86.dp.roundToPx()
-                        val preview = measurable.measure(constraints.copy(maxWidth = (constraints.maxWidth - gap).coerceAtLeast(0)))
+                        val preview =
+                            measurable.measure(constraints.copy(maxWidth = (constraints.maxWidth - gap).coerceAtLeast(0)))
                         layout(if (showManual) preview.width else 0, preview.height) {
                             preview.placeWithLayer(0, 0) { alpha = if (showManual) 1f else 0f }
                         }
@@ -957,6 +960,96 @@ private fun configureCaptchaWebView(
     val adBlockJs = buildAdBlockJs(targetHost)
     val currentPageUrl = java.util.concurrent.atomic.AtomicReference<String?>(null)
 
+    // WebView resolves hosts with the device resolver, which ignores Kawa's DNS preset.
+    // With a custom preset active, GET requests go through the app's HTTP client instead so
+    // the page uses the same DNS, cookies and TLS handling as the rest of the app.
+    val proxyThroughApp = DnsSettings.selected().servers.isNotEmpty()
+
+    fun appProxiedResponse(request: WebResourceRequest): WebResourceResponse? {
+        if (!proxyThroughApp) return null
+        if (!request.method.equals("GET", ignoreCase = true)) return null
+        val uri = request.url ?: return null
+        val url = uri.toString()
+        val requestHeaders = request.requestHeaders.orEmpty()
+        if (requestHeaders.keys.any { it.equals("range", ignoreCase = true) }) return null
+        return runCatching {
+            val builder = okhttp3.Request.Builder().url(url)
+            var hasUserAgent = false
+            for ((name, value) in requestHeaders) {
+                when {
+                    name.equals("accept-encoding", true) || name.equals("host", true) ||
+                            name.equals("connection", true) || name.equals("content-length", true) ||
+                            name.equals("cookie", true) -> continue
+
+                    value.isBlank() -> continue
+                }
+                if (name.equals("user-agent", true)) hasUserAgent = true
+                builder.header(name, value)
+            }
+            if (!hasUserAgent) builder.header("User-Agent", Net.UA)
+            val cookies = LinkedHashMap<String, String>()
+            fun absorb(header: String?) {
+                header?.split(';')?.forEach { part ->
+                    val idx = part.indexOf('=')
+                    if (idx > 0) cookies[part.substring(0, idx).trim()] = part.substring(idx + 1).trim()
+                }
+            }
+            absorb(Net.cookieHeader(url))
+            absorb(runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull())
+            if (cookies.isNotEmpty()) {
+                builder.header("Cookie", cookies.entries.joinToString("; ") { "${it.key}=${it.value}" })
+            }
+            val response = Net.hostClient.newCall(builder.build()).execute()
+            response.use { resp ->
+                val body = resp.body ?: return@use null
+                if (body.contentLength() > MAX_PROXIED_BODY_BYTES ||
+                    body.source().request(MAX_PROXIED_BODY_BYTES + 1)
+                ) return@use null
+                val bytes = body.bytes()
+                val responseHeaders = LinkedHashMap<String, String>()
+                for ((name, value) in resp.headers) {
+                    when {
+                        name.equals("content-encoding", true) || name.equals("content-length", true) ||
+                                name.equals("transfer-encoding", true) || name.equals("connection", true) ||
+                                name.equals("content-type", true) -> Unit
+
+                        name.equals("set-cookie", true) -> {
+                            runCatching { CookieManager.getInstance().setCookie(url, value) }
+                        }
+
+                        else -> responseHeaders[name] = value
+                    }
+                }
+                val contentType = resp.header("Content-Type").orEmpty()
+                val mime = contentType.substringBefore(';').trim().ifBlank { "text/plain" }
+                val textLike = mime.startsWith("text/") || mime.contains("javascript") ||
+                        mime.contains("json") || mime.contains("xml")
+                val charset = contentType.substringAfter("charset=", "").substringBefore(';').trim()
+                    .ifBlank { if (textLike) "utf-8" else "" }
+                Log.i("KawaCaptcha", "webview proxy ${resp.code} ${uri.host}${uri.path?.take(80)}")
+                WebResourceResponse(
+                    mime,
+                    charset.ifBlank { null },
+                    resp.code,
+                    resp.message.ifBlank { "OK" },
+                    responseHeaders,
+                    ByteArrayInputStream(bytes),
+                )
+            }
+        }.onFailure { error ->
+            // Network failures are already reported by the HTTP layer.
+            if (error !is java.io.IOException) {
+                ErrorReports.report(
+                    "webview_proxy",
+                    "${error.javaClass.simpleName}: ${error.message}",
+                    error,
+                    mapOf("url" to (uri.host + (uri.path ?: "")).take(140)),
+                    dedupeKey = uri.host,
+                )
+            }
+        }.getOrNull()
+    }
+
     wv.webChromeClient = object : WebChromeClient() {
         override fun onCloseWindow(window: WebView?) {
             Log.i("KawaCaptcha", "ignored window.close()")
@@ -964,6 +1057,8 @@ private fun configureCaptchaWebView(
     }
     wv.webViewClient = object : WebViewClient() {
         override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+            val didCrash = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) detail.didCrash() else false
+            ErrorReports.report("webview_crash", "didCrash=$didCrash")
             if (control.webView === view) onFailure(view)
             return true
         }
@@ -1017,6 +1112,39 @@ private fun configureCaptchaWebView(
             error: WebResourceError?,
         ) {
             runCatching { Log.i("KawaCaptcha", "webview error ${request?.url} ${error?.description}") }
+            runCatching {
+                val uri = request?.url
+                val host = uri?.host?.lowercase().orEmpty()
+                val mainFrame = request?.isForMainFrame == true
+                if (mainFrame || host == targetHost) {
+                    ErrorReports.report(
+                        "webview_error",
+                        "${error?.description} · ${uri?.host}${uri?.path?.take(90)}",
+                        extra = mapOf("mainFrame" to mainFrame.toString()),
+                        dedupeKey = "${uri?.host}|$mainFrame",
+                    )
+                }
+            }
+        }
+
+        override fun onReceivedHttpError(
+            view: WebView?,
+            request: WebResourceRequest?,
+            errorResponse: WebResourceResponse?,
+        ) {
+            runCatching {
+                val uri = request?.url
+                val host = uri?.host?.lowercase().orEmpty()
+                val mainFrame = request?.isForMainFrame == true
+                if (mainFrame || host == targetHost) {
+                    ErrorReports.report(
+                        "webview_http",
+                        "HTTP ${errorResponse?.statusCode} · ${uri?.host}${uri?.path?.take(90)}",
+                        extra = mapOf("mainFrame" to mainFrame.toString()),
+                        dedupeKey = "${uri?.host}|$mainFrame",
+                    )
+                }
+            }
         }
 
         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -1083,6 +1211,12 @@ private fun configureCaptchaWebView(
                     )
                     session.requestProbe()
                 }
+            }
+            if (!isMedia && uri.path?.lowercase().orEmpty().let {
+                    !it.contains(".m4s") && !it.endsWith(".ts") && !it.endsWith(".mpd")
+                }
+            ) {
+                appProxiedResponse(request)?.let { return it }
             }
             return null
         }
@@ -1238,6 +1372,7 @@ private inline fun frameRunCatching(block: () -> Unit) {
 
 private const val CAPTCHA_FRAME_DEMAND_TTL_MS = 4_000L
 private const val CAPTCHA_AUTO_FALLBACK_PAGE_MS = 2_800L
+private const val MAX_PROXIED_BODY_BYTES = 8L * 1024 * 1024
 
 
 private class WebCaptchaControl : CaptchaRemoteControl {

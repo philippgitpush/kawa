@@ -231,6 +231,8 @@
   "settings.dns_server": "DNS server",
   "settings.do_you_really_want_to_clear_the_cache_images_and_feeds_will_be_r": "Do you really want to clear the cache?\nImages and feeds will be reloaded the next time they are opened.",
   "settings.do_you_really_want_to_reset_your_progress_this_profile_s_continu": "Do you really want to reset your progress?\nThis profile's continue watching list will be emptied.",
+  "settings.error_reports": "Send error reports",
+  "settings.error_reports_subtitle": "Send crash and error details to the developers",
   "settings.force_update": "Force app update",
   "settings.force_update_subtitle": "Check GitHub now and open the update dialog",
   "settings.https_github_com_user_repo": "https://github.com/user/repo",

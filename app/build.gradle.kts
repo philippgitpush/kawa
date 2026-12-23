@@ -13,8 +13,8 @@ android {
         applicationId = "com.philippgitpush.kawa"
         minSdk = 24
         targetSdk = 37
-        versionCode = 12
-        versionName = "1.5.4"
+        versionCode = 13
+        versionName = "1.5.5"
     }
 
     buildTypes {

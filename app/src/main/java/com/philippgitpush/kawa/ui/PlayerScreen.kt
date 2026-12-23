@@ -110,6 +110,7 @@ import com.philippgitpush.kawa.data.CaptchaState
 import com.philippgitpush.kawa.data.ContentCache
 import com.philippgitpush.kawa.data.EpisodeArt
 import com.philippgitpush.kawa.data.EpisodeItem
+import com.philippgitpush.kawa.data.ErrorReports
 import com.philippgitpush.kawa.data.I18n
 import com.philippgitpush.kawa.data.MediaKind
 import com.philippgitpush.kawa.data.Net
@@ -1123,6 +1124,16 @@ fun PlayerScreen(
             override fun onPlayerError(error: PlaybackException) {
                 val msg = error.message ?: t("player.playback_error")
                 android.util.Log.i("KawaPlay", "player error: $msg")
+                ErrorReports.report(
+                    "playback",
+                    msg,
+                    error,
+                    mapOf(
+                        "source" to route.media.sourceId,
+                        "provider" to currentServer.provider,
+                        "code" to error.errorCodeName,
+                    ),
+                )
                 playbackError = msg
             }
         }
@@ -1211,6 +1222,11 @@ fun PlayerScreen(
                     "KawaPlay",
                     "playback not ready for ${currentServer.provider}: ${playbackError ?: "timeout"}"
                 )
+                ErrorReports.report(
+                    "playback_not_ready",
+                    playbackError ?: "timeout",
+                    extra = mapOf("source" to route.media.sourceId, "provider" to currentServer.provider),
+                )
                 playbackError = null
                 failCurrentServer(t("stream.did_not_load"))
             }
@@ -1232,6 +1248,12 @@ fun PlayerScreen(
             }
         } catch (e: Exception) {
             android.util.Log.i("KawaPlay", "resolve error: ${e.javaClass.simpleName}: ${e.message}")
+            ErrorReports.report(
+                "resolve",
+                "${e.javaClass.simpleName}: ${e.message}",
+                e,
+                mapOf("source" to route.media.sourceId, "provider" to currentServer.provider),
+            )
             val msg = e.message ?: t("common.stream_load_failed")
             val cap = activeCaptcha
             if (cap != null) {
