@@ -37,6 +37,7 @@ data class CaptchaSession(
     val provider: String,
     val targetUrl: String,
     val refererUrl: String?,
+    val scrollToSelector: String?,
     val state: StateFlow<CaptchaState>,
     /** Incremented when the hosted browser may now be enough to resolve the stream; triggers a silent retry. */
     val probeTick: StateFlow<Int>,
@@ -83,13 +84,18 @@ object CaptchaBroker {
     }
 
     fun create(challenge: CaptchaRequiredException): CaptchaSession =
-        register(challenge.provider, challenge.challengeUrl, challenge.refererUrl)
+        register(challenge.provider, challenge.challengeUrl, challenge.refererUrl, challenge.scrollToSelector)
 
     /** Creates a standalone captcha session for the in-app preview screen. */
     fun createPreview(targetUrl: String, provider: String = "Vorschau"): CaptchaSession =
         register(provider, targetUrl, null)
 
-    private fun register(provider: String, targetUrl: String, refererUrl: String?): CaptchaSession {
+    private fun register(
+        provider: String,
+        targetUrl: String,
+        refererUrl: String?,
+        scrollToSelector: String? = null,
+    ): CaptchaSession {
         val id = UUID.randomUUID().toString().replace("-", "")
         val safeTarget = targetUrl.takeIf { isSafeWebUrl(it) } ?: "about:blank"
         val safeReferer = refererUrl?.takeIf { isHttpUrl(it) }
@@ -101,6 +107,7 @@ object CaptchaBroker {
             provider = provider,
             targetUrl = safeTarget,
             refererUrl = safeReferer,
+            scrollToSelector = scrollToSelector,
             state = state,
             probeTick = probe,
             autoFailed = autoFailed,

@@ -1602,7 +1602,7 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         } catch (e: SourceException) {
             val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull().orEmpty()
             if (host.isNotBlank() && cfg.webFallbackHosts.any { host.contains(it, ignoreCase = true) }) {
-                throw CaptchaRequiredException(url, referer, server.provider)
+                throw CaptchaRequiredException(url, referer, server.provider, scrollToSelector = cfg.scrollToSelector)
             }
             throw e
         }

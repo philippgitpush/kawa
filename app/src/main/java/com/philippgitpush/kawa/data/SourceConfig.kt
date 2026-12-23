@@ -485,6 +485,7 @@ data class HosterResolveConfig(
     val referer: String? = null,
     val hostHandlers: List<HostHandlerConfig> = emptyList(),
     val webFallbackHosts: List<String> = emptyList(),
+    val scrollToSelector: String? = null,
 ) : ResolveConfig
 
 sealed interface ResolveConfig
@@ -1261,6 +1262,7 @@ object SourcePackageParser {
                     referer = o.strOrNull("referer"),
                     hostHandlers = handlers,
                     webFallbackHosts = o.stringList("webFallbackHosts"),
+                    scrollToSelector = o.strOrNull("scrollToSelector")?.takeIf { it.length <= 512 },
                 )
             }
 

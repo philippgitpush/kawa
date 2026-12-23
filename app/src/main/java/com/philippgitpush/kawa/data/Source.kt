@@ -33,6 +33,7 @@ class CaptchaRequiredException(
     val refererUrl: String? = null,
     val provider: String = t("source.provider"),
     message: String = t("captcha.verification_required"),
+    val scrollToSelector: String? = null,
 ) : Exception(message)
 
 object Sources {

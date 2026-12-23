@@ -279,6 +279,10 @@ to an embed page), plus optional `provider`, `language` and `quality`.
 You usually do not need to describe the video hoster itself. Kawa has shared handling for
 common hosters and generic iframe/HLS/MP4 pages.
 
+`resolve.scrollToSelector` is an optional CSS selector (up to 512 characters).
+When the original page finishes loading, the browser attempts to scroll the first
+matching element into view once. It does not click the element.
+
 ## 5. Test your repository
 
 1. Serve the folder over HTTP or push it to GitHub.

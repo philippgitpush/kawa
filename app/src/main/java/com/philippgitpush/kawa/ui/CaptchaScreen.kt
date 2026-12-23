@@ -27,6 +27,7 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -85,6 +86,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.key.Key
+
+
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
@@ -174,7 +177,7 @@ fun CaptchaScreen(
     val state by session.state.collectAsState()
     val autoFailed by session.autoFailed.collectAsState()
     var browserFailed by remember(session.id) { mutableStateOf(false) }
-    val showManual = !browserFailed && (autoFailed || state is CaptchaState.Failed)
+    val showManual = !browserFailed && state !is CaptchaState.Success && (autoFailed || state is CaptchaState.Failed)
     val lifecycleOwner = LocalLifecycleOwner.current
     val alternatives = remember(serverOptions, currentServer, onSelectServer) {
         if (onSelectServer == null) emptyList()
@@ -322,8 +325,7 @@ fun CaptchaScreen(
             }
 
             else -> {
-                // Stable always-present action; requesting the already-focused node is a no-op
-                // and avoids focus flicker during state transitions (e.g. preview cycles).
+
                 focusedAction = cancelIndex
                 requestFocusNow(cancelFocus, attempts = 12)
             }
@@ -333,6 +335,7 @@ fun CaptchaScreen(
     // The captcha page is modal: if the nav rail is reachable (preview inside Settings), D-pad
     // right must come back to the captcha actions instead of dropping focus.
     SideEffect {
+
         contentReturn?.onReturnFocus = {
             val target = if (retryVisible) retryFocus else cancelFocus
             focusedAction = actionFocuses.indexOf(target).let { if (it < 0) cancelIndex else it }
@@ -345,6 +348,7 @@ fun CaptchaScreen(
         Modifier
             .fillMaxSize()
             .background(Palette.Deep)
+
             .directionKeyHandler { key ->
                 when (key) {
                     Key.DirectionLeft, Key.DirectionRight -> {
@@ -381,7 +385,7 @@ fun CaptchaScreen(
         Row(
             modifier = Modifier.padding(vertical = 18.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(86.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (showManual) 86.dp else 0.dp),
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -395,33 +399,8 @@ fun CaptchaScreen(
                         style = MaterialTheme.typography.titleMedium,
                         textAlign = TextAlign.Center,
                     )
-                } else if (!showManual && state !is CaptchaState.Success) {
-                    AutoVerifyPanel(
-                        pageLoaded = pageLoaded,
-                        solving = state is CaptchaState.Solving,
-                    )
-                } else if (state is CaptchaState.Success) {
-                    Text(
-                        text = t("captcha.verification_complete"),
-                        color = Palette.Text,
-                        style = MaterialTheme.typography.headlineMedium,
-                        textAlign = TextAlign.Center,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = KawaIcons.Check,
-                            contentDescription = null,
-                            tint = Palette.Positive,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = t("captcha.done_the_stream_is_starting"),
-                            color = Palette.Positive,
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                    }
+                } else if (!showManual) {
+                    AutoVerifyPanel(pageLoaded = pageLoaded, state = state)
                 } else {
                     Text(
                         text = t("captcha.verification_title"),
@@ -509,6 +488,7 @@ fun CaptchaScreen(
                         )
                     }
                 }
+
                 Spacer(Modifier.height(if (state is CaptchaState.Failed) 10.dp else 14.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -533,10 +513,20 @@ fun CaptchaScreen(
 
             if (!browserFailed) key(session.id) {
                 val previewScale = 0.68f
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                // Keep the WebView measured and running without reserving space in the status row.
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.layout { measurable, constraints ->
+                        val gap = if (showManual) 0 else 86.dp.roundToPx()
+                        val preview = measurable.measure(constraints.copy(maxWidth = (constraints.maxWidth - gap).coerceAtLeast(0)))
+                        layout(if (showManual) preview.width else 0, preview.height) {
+                            preview.placeWithLayer(0, 0) { alpha = if (showManual) 1f else 0f }
+                        }
+                    },
+                ) {
                     Text(
                         text = t("captcha.virtual_browser"),
-                        color = if (!showManual && state !is CaptchaState.Success) Palette.AccentHigh else Palette.Muted,
+                        color = Palette.Muted,
                         style = MaterialTheme.typography.labelMedium,
                     )
                     Spacer(Modifier.height(8.dp))
@@ -561,7 +551,7 @@ fun CaptchaScreen(
                             .background(Color.Black)
                             .border(
                                 1.dp,
-                                if (!showManual) Palette.AccentHigh.copy(alpha = 0.55f) else Palette.HairlineStrong,
+                                Palette.HairlineStrong,
                                 RoundedCornerShape(10.dp),
                             ),
                     ) {
@@ -609,6 +599,7 @@ fun CaptchaScreen(
                 }
             }
         }
+
     }
     if (pickerOpen && alternatives.isNotEmpty() && onSelectServer != null) {
         CaptchaSourcePicker(
@@ -716,8 +707,9 @@ private fun CaptchaSourcePicker(
 @Composable
 private fun AutoVerifyPanel(
     pageLoaded: Boolean,
-    solving: Boolean,
+    state: CaptchaState,
 ) {
+    val complete = state is CaptchaState.Success
     val transition = rememberInfiniteTransition(label = "captchaAuto")
     val spin by transition.animateFloat(
         initialValue = 0f,
@@ -777,7 +769,7 @@ private fun AutoVerifyPanel(
                     center = c,
                     style = Stroke(width = 1.5.dp.toPx()),
                 )
-                rotate(spin, pivot = c) {
+                if (!complete) rotate(spin, pivot = c) {
                     val arcSize = Size(minSide * 0.70f, minSide * 0.70f)
                     val arcTopLeft = Offset(c.x - arcSize.width / 2f, c.y - arcSize.height / 2f)
                     drawArc(
@@ -807,31 +799,28 @@ private fun AutoVerifyPanel(
                     style = Stroke(width = 2.dp.toPx()),
                 )
             }
-            Icon(
-                imageVector = KawaIcons.Check,
-                contentDescription = null,
-                tint = Palette.AccentHigh,
-                modifier = Modifier.size(42.dp),
-            )
+            Crossfade(complete, animationSpec = tween(180), label = "verificationIcon") { done ->
+                Icon(
+                    imageVector = if (done) KawaIcons.Check else KawaIcons.BrandBilibili,
+                    contentDescription = null,
+                    tint = Palette.AccentHigh,
+                    modifier = Modifier.size(42.dp),
+                )
+            }
         }
         Spacer(Modifier.height(14.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            CircularProgressIndicator(
-                color = Palette.AccentHigh,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = when {
-                    solving -> t("captcha.captcha_is_being_solved_automatically")
-                    pageLoaded -> t("captcha.automatic_solving_attempt_in_progress")
-                    else -> t("captcha.loading_browser")
-                },
-                color = Palette.Text,
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        }
+        Text(
+            text = when {
+                complete -> t("captcha.verification_complete")
+                state is CaptchaState.Solving -> t("captcha.captcha_is_being_solved_automatically")
+                pageLoaded -> t("captcha.automatic_solving_attempt_in_progress")
+                else -> t("captcha.loading_browser")
+            },
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            color = Palette.Text,
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.Center,
+        )
     }
 }
 
@@ -991,6 +980,8 @@ private fun configureCaptchaWebView(
             }
         }
 
+        private var pendingScroll = session.scrollToSelector
+
         override fun onPageFinished(view: WebView?, url: String?) {
             if (control.webView !== wv) return
             super.onPageFinished(view, url)
@@ -1000,6 +991,16 @@ private fun configureCaptchaWebView(
             if (view != null) {
                 syncWebViewCookies(view, session, control)
                 runCatching { view.evaluateJavascript(adBlockJs, null) }
+                pendingScroll?.let { selector ->
+                    pendingScroll = null
+                    if (url == session.targetUrl && !session.autoFailed.value && session.state.value is CaptchaState.Pending) {
+                        val quoted = org.json.JSONObject.quote(selector)
+                        view.evaluateJavascript(
+                            "(function(){try{var el=document.querySelector($quoted);if(el)el.scrollIntoView({block:'center',inline:'center'});}catch(e){}})()",
+                            null,
+                        )
+                    }
+                }
                 session.requestProbe()
                 view.postDelayed({ if (control.webView === wv) session.requestProbe() }, 900L)
                 view.postDelayed({ if (control.webView === wv) session.requestProbe() }, 2300L)

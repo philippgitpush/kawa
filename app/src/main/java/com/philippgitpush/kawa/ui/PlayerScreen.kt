@@ -1268,7 +1268,8 @@ fun PlayerScreen(
                     return@collect
                 }
                 val now = System.currentTimeMillis()
-                if (now - lastCaptchaProbeAt < 1400L) return@collect
+                val mediaReady = com.philippgitpush.kawa.data.WebBridge.resolve(session.targetUrl) != null
+                if (!mediaReady && now - lastCaptchaProbeAt < 1400L) return@collect
                 lastCaptchaProbeAt = now
                 captchaSilentProbe = true
                 requestTick++
