@@ -70,6 +70,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import kotlin.math.roundToInt
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -81,6 +86,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -209,6 +215,7 @@ fun CaptchaScreen(
     val context = LocalContext.current
     val control = remember(session.id) { WebCaptchaControl() }
     var webView by remember(session.id) { mutableStateOf<WebView?>(null) }
+    val previewBounds = remember(session.id) { Rect() }
     var pageLoaded by remember(session.id) { mutableStateOf(false) }
 
     if (!browserFailed) DisposableEffect(session.id) {
@@ -239,7 +246,6 @@ fun CaptchaScreen(
         val wv = webView ?: return@LaunchedEffect
         val activity = context.findActivity() ?: return@LaunchedEffect
         val mainHandler = Handler(Looper.getMainLooper())
-        val location = IntArray(2)
         val rect = Rect()
         val jpegOut = ByteArrayOutputStream(96 * 1024)
         var frameBitmap: Bitmap? = null
@@ -268,7 +274,8 @@ fun CaptchaScreen(
                         lastH = h
                     }
                     val bitmap = frameBitmap
-                    val ok = captureInto(activity, wv, bitmap, location, rect, mainHandler)
+                    rect.set(previewBounds)
+                    val ok = !rect.isEmpty && captureInto(activity, wv, bitmap, rect, mainHandler)
                     if (ok) {
                         val jpeg = withContext(Work.imageDecodeDispatcher) {
                             jpegOut.reset()
@@ -372,9 +379,9 @@ fun CaptchaScreen(
         contentAlignment = Alignment.Center,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 28.dp, vertical = 18.dp),
+            modifier = Modifier.padding(vertical = 18.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(30.dp),
+            horizontalArrangement = Arrangement.spacedBy(86.dp),
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -525,6 +532,7 @@ fun CaptchaScreen(
             }
 
             if (!browserFailed) key(session.id) {
+                val previewScale = 0.68f
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         text = t("captcha.virtual_browser"),
@@ -532,11 +540,23 @@ fun CaptchaScreen(
                         style = MaterialTheme.typography.labelMedium,
                     )
                     Spacer(Modifier.height(8.dp))
-                    // Exact 9:16 portrait viewport so the phone presents it like a mobile browser.
                     Box(
                         modifier = Modifier
-                            .width(225.dp)
-                            .height(400.dp)
+                            .layout { measurable, constraints ->
+                                val browser = measurable.measure(constraints)
+                                layout(
+                                    (browser.width * previewScale).roundToInt(),
+                                    (browser.height * previewScale).roundToInt(),
+                                ) {
+                                    browser.place(0, 0)
+                                }
+                            }
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = previewScale
+                                scaleY = previewScale
+                                transformOrigin = TransformOrigin(0f, 0f)
+                            }
                             .clip(RoundedCornerShape(10.dp))
                             .background(Color.Black)
                             .border(
@@ -576,7 +596,14 @@ fun CaptchaScreen(
                                     if (webView === wv) webView = null
                                 }
                             },
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.fillMaxSize().onGloballyPositioned { coordinates ->
+                                // PixelCopy reads window pixels, but remote taps use the unscaled viewport.
+                                val bounds = coordinates.boundsInWindow()
+                                previewBounds.set(
+                                    bounds.left.roundToInt(), bounds.top.roundToInt(),
+                                    bounds.right.roundToInt(), bounds.bottom.roundToInt(),
+                                )
+                            },
                         )
                     }
                 }
@@ -841,6 +868,7 @@ private fun buildAdBlockJs(targetHost: String): String {
               st.id = 'kawa-layout-css';
               var H = window.innerHeight + 'px';
               st.textContent = 'html,body{margin:0!important;padding:0!important;width:100%!important;height:' + H + '!important;min-height:' + H + '!important;background:#000!important;}#videoPlayerWrap,#os_player,#os_player>div,.video-js{width:100%!important;height:' + H + '!important;min-height:' + H + '!important;}';
+
               (document.head || document.documentElement).appendChild(st);
             } catch (e) {}
           }
@@ -891,10 +919,9 @@ private fun configureCaptchaWebView(
     onPageState: (Boolean) -> Unit,
     onFailure: (WebView) -> Unit,
 ) {
-    // The on-screen browser is a small 225dp viewport, so at the device's default density pages
-    // get a ~191 CSS px mobile width and render huge/clipped. 50% gives a phone-like ~384 CSS px
-    // layout width; the rendered pixels still fill the same box.
-    wv.setInitialScale(CAPTCHA_WEBVIEW_SCALE_PERCENT)
+
+    // WebView's initial scale is a percentage of physical pixels, not dp.
+    wv.setInitialScale((wv.resources.displayMetrics.density * 85f).roundToInt())
     wv.setBackgroundColor(android.graphics.Color.BLACK)
     wv.isFocusable = false
     wv.isFocusableInTouchMode = false
@@ -909,7 +936,7 @@ private fun configureCaptchaWebView(
         mediaPlaybackRequiresUserGesture = false
         useWideViewPort = true
         loadWithOverviewMode = true
-        builtInZoomControls = false
+        builtInZoomControls = true
         displayZoomControls = false
         setSupportMultipleWindows(false)
         javaScriptCanOpenWindowsAutomatically = false
@@ -1076,7 +1103,6 @@ private suspend fun captureInto(
     activity: Activity,
     wv: WebView,
     bitmap: Bitmap,
-    location: IntArray,
     rect: Rect,
     handler: Handler,
 ): Boolean {
@@ -1087,8 +1113,7 @@ private suspend fun captureInto(
             true
         }.getOrDefault(false)
     }
-    wv.getLocationInWindow(location)
-    rect.set(location[0], location[1], location[0] + bitmap.width, location[1] + bitmap.height)
+
     return suspendCancellableCoroutine { cont ->
         try {
             PixelCopy.request(
@@ -1133,7 +1158,11 @@ private fun extractWebStreamUrl(wv: WebView, session: CaptchaSession, control: W
         ) { raw ->
             if (control.webView !== wv) return@evaluateJavascript
             val src = parseJsUrl(raw)
-            if (src != null) publishWebStreamUrl(wv, session, src) else extractWebStreamUrlFromHtml(wv, session, control)
+            if (src != null) publishWebStreamUrl(wv, session, src) else extractWebStreamUrlFromHtml(
+                wv,
+                session,
+                control
+            )
         }
     }
     if (job.isFailure) extractWebStreamUrlFromHtml(wv, session, control)
@@ -1147,7 +1176,11 @@ private fun extractWebStreamUrlFromHtml(wv: WebView, session: CaptchaSession, co
         ) { raw ->
             if (control.webView !== wv) return@evaluateJavascript
             val src = parseJsUrl(raw)
-            if (src != null) publishWebStreamUrl(wv, session, src) else extractWebStreamUrlFromJson(wv, session, control)
+            if (src != null) publishWebStreamUrl(wv, session, src) else extractWebStreamUrlFromJson(
+                wv,
+                session,
+                control
+            )
         }
     }
     if (job.isFailure) extractWebStreamUrlFromJson(wv, session, control)
@@ -1204,7 +1237,7 @@ private inline fun frameRunCatching(block: () -> Unit) {
 
 private const val CAPTCHA_FRAME_DEMAND_TTL_MS = 4_000L
 private const val CAPTCHA_AUTO_FALLBACK_PAGE_MS = 2_800L
-private const val CAPTCHA_WEBVIEW_SCALE_PERCENT = 50
+
 
 private class WebCaptchaControl : CaptchaRemoteControl {
     private val lock = ReentrantLock()

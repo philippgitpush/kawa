@@ -578,18 +578,19 @@ object LocalWebServer {
               <div class="row">
                 <button id="back" class="btn small-btn">${t("common.back")}</button>
                 <button id="reload" class="btn small-btn">${t("captcha.reload")}</button>
+                                <button id="zoom" class="btn small-btn">1×</button>
               </div>
               <button id="done" class="btn">${t("captcha.verification_complete")}</button>
             </div>
             <div id="result" class="hidden"></div>
             <style>
               body { padding: 12px; }
-              .card { max-width: 440px; }
+              .card { max-width: 960px; }
               h1 { font-size: 18px; margin: 4px 0 8px; }
               .lead { font-size: 15px; margin: 0 0 2px; }
               .muted { margin: 0 0 8px; }
-              #view-wrap { background: #000; border-radius: 14px; overflow: hidden; margin: 8px 0; text-align: center; min-height: 120px; display: flex; justify-content: center; align-items: center; }
-              #screen { display: block; width: 100%; max-width: calc(60vh * 9 / 16); height: auto; aspect-ratio: 9 / 16; background: #000; touch-action: none; user-select: none; -webkit-user-drag: none; }
+              #view-wrap { background: #000; border-radius: 14px; overflow: auto; margin: 8px 0; text-align: center; min-height: 120px; }
+              #screen { display: block; width: 100%; height: auto; background: #000; touch-action: pan-x pinch-zoom; user-select: none; -webkit-user-drag: none; }
               #loader { color: #9ca3bc; padding: 20px 12px; font-size: 14px; }
               .row { display: flex; gap: 10px; }
               .small-btn { flex: 1; margin-top: 0; padding: 10px; font-size: 15px; background: #23283a; }
@@ -635,7 +636,15 @@ object LocalWebServer {
                   var q = Object.keys(params).map(function(k){ return encodeURIComponent(k)+'='+encodeURIComponent(params[k]); }).join('&');
                   fetch('/api/s/' + id + '/input?' + q).catch(function(){});
                 }
-                var startX = 0, startY = 0, tracking = false;
+                var zoom = document.getElementById('zoom');
+                                var scale = 1;
+                                zoom.onclick = function(){
+                                  scale = scale === 1 ? 1.5 : scale === 1.5 ? 2 : 1;
+                                  img.style.width = (scale * 100) + '%';
+
+                                  zoom.textContent = scale + '×';
+                                };
+                                var startX = 0, startY = 0, tracking = false;
                 img.addEventListener('pointerdown', function(e){ tracking = true; startX = e.clientX; startY = e.clientY; });
                 img.addEventListener('pointercancel', function(){ tracking = false; });
                 img.addEventListener('pointerup', function(e){
@@ -650,7 +659,7 @@ object LocalWebServer {
                   var dy = e.clientY - startY;
                   if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx)) {
                     send({ type: 'scroll', dy: ((startY - e.clientY) / r.height).toFixed(4) });
-                  } else {
+                  } else if (Math.abs(dx) <= 14) {
                     send({ type: 'tap', nx: nx.toFixed(4), ny: ny.toFixed(4) });
                   }
                 });
