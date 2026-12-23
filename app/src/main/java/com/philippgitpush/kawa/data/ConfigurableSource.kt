@@ -780,7 +780,12 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         val rows = ArrayList<HomeRow>()
         for (rowCfg in def.home.rows) {
             val map = rowCfg.map ?: def.mediaMap
-            for (container in doc.select(rowCfg.containerSelector)) {
+            val rowDoc = if (rowCfg.request != null) {
+                runCatching { fetchRequest(rowCfg.request, vars).doc }.getOrNull() ?: continue
+            } else {
+                doc
+            }
+            for (container in rowDoc.select(rowCfg.containerSelector)) {
                 val title = rowTitle(container, rowCfg.title) ?: continue
                 if (title.isBlank()) continue
                 if (rows.any { it.title.equals(title, ignoreCase = true) }) continue
@@ -792,7 +797,7 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
                         container
                     } ?: continue
                     val mapped = scope.select(query.selector)
-                        .mapNotNull { parseMedia(it, map, doc) }
+                        .mapNotNull { parseMedia(it, map, rowDoc) }
                         .distinctBy { it.id }
                     if (mapped.isNotEmpty()) {
                         items = mapped

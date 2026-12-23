@@ -179,6 +179,7 @@ data class RowConfig(
     val itemQueries: List<ItemQueryConfig>,
     val map: MediaMapConfig? = null,
     val enrich: CollectionEnrichConfig? = null,
+    val request: RequestConfig? = null,
 )
 
 data class FallbackRowConfig(
@@ -1073,6 +1074,7 @@ object SourcePackageParser {
             containerSelector = container,
             title = title,
             itemQueries = queries,
+            request = o.optJSONObject("request")?.let { parseRequest(it, defaultUrl = null) },
             map = o.optJSONObject("mediaMap")?.let(::parseMediaMap),
             enrich = o.optJSONObject("enrichPoster")?.let { e ->
                 CollectionEnrichConfig(

@@ -283,6 +283,11 @@ common hosters and generic iframe/HLS/MP4 pages.
 When the original page finishes loading, the browser attempts to scroll the first
 matching element into view once. It does not click the element.
 
+An HTML entry in `home.rows` accepts an optional `request` object with the same
+shape as other requests (for example `{"url": "${baseUrl}list/"}`). When present,
+that row is read from its own fetched page instead of the home document. Omit it
+to read the row from the home page.
+
 ## 5. Test your repository
 
 1. Serve the folder over HTTP or push it to GitHub.
