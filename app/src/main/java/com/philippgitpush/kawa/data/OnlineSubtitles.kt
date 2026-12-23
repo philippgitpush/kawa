@@ -1,6 +1,9 @@
 package com.philippgitpush.kawa.data
 
 import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import java.text.Normalizer
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -145,7 +148,7 @@ internal object OnlineSubtitles {
                         val body = it.body ?: return@use null
                         // Bound the decoded stream too, including gzip and chunked responses.
                         if (body.contentLength() > MAX_BYTES || body.source().request(MAX_BYTES + 1)) return@use null
-                        body.string()
+                        decodeSubtitleText(body.bytes())
                     }
                 } catch (_: IOException) {
                     null
@@ -153,6 +156,45 @@ internal object OnlineSubtitles {
                 continuation.resume(text)
             }
         })
+    }
+
+    private val windows1252: Charset? by lazy {
+        runCatching { Charset.forName("windows-1252") }.getOrNull()
+    }
+    private fun decodeUtf8Strict(bytes: ByteArray): String? = runCatching {
+        Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(bytes)).toString()
+    }.getOrNull()
+
+    private val mojibakeHint = Regex("[\u00C3\u00C2][\u0080-\u00BF]|\u00E2\u20AC")
+
+    private fun decodeSubtitleText(bytes: ByteArray): String {
+        val decoded = when {
+            bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte() ->
+                String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+            bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() ->
+                String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+            bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte() ->
+                String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+            else -> decodeUtf8OrWestern(bytes)
+        }
+        return repairMojibake(decoded)
+    }
+
+    private fun decodeUtf8OrWestern(bytes: ByteArray): String =
+        decodeUtf8Strict(bytes) ?: String(bytes, windows1252 ?: Charsets.ISO_8859_1)
+
+    // Fixes UTF-8 bytes that were decoded as Windows-1252/Latin-1 upstream (e.g. "Ã¶" instead of "ö").
+    private fun repairMojibake(text: String): String {
+        val before = mojibakeHint.findAll(text).count()
+        if (before == 0) return text
+        val candidate = runCatching {
+            val bytes = text.toByteArray(windows1252 ?: Charsets.ISO_8859_1)
+            decodeUtf8Strict(bytes)
+        }.getOrNull() ?: return text
+        return if (candidate != text && mojibakeHint.findAll(candidate).count() < before) candidate else text
     }
 
     private const val TIME = """(?:\d{1,3}:)?[0-5]\d:[0-5]\d[.,]\d{3}"""
