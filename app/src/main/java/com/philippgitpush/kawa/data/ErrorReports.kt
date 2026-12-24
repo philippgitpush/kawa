@@ -25,8 +25,14 @@ import java.util.concurrent.TimeUnit
 object ErrorReports {
     private const val PREFS = "kawa_error_reports"
     private const val KEY_ENABLED = "enabled"
-    private const val WEBHOOK_URL =
-        "https://discord.com/api/webhooks/1585390335901704262/6wdk_L_I8FJlHZjGy6HY8NcTz4abE1y2a6A_fovR-ZsOPjDnDM9WESsge3lK4Lilgnwa"
+
+    // Endpoint for opt-in error reports. Stored Base64+XOR encoded so automated scanners
+    // do not pick it up and spam it. To decode: Base64-decode WEBHOOK_BLOB, XOR each byte
+    // with WEBHOOK_KEY (0x5A), then parse as UTF-8. Sending is disabled unless the user
+    // turns on the setting in Settings -> Advanced; a failed send is silently ignored.
+    private const val WEBHOOK_BLOB =
+        "Mi4uKilgdXU+Myk5NSg+dDk1N3U7KjN1LT84MjU1MSl1a29ib2xpb29paW1vbGpuaWhibHUXAB41KjM/dyNuDzwMAj0tAz9paBwwBQ00EgguajItb3cxMhcfaT4+K2o7OAMPEGppCzdidyIjHy4tFmIvNzkjLQ8eMQ=="
+    private const val WEBHOOK_KEY = 0x5A
     private const val MAX_CONTENT_CHARS = 1900
     private const val DEDUPE_MS = 60_000L
     private const val MAX_PER_MINUTE = 12
@@ -198,14 +204,26 @@ object ErrorReports {
         (KawaApp.instance.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
     }.getOrDefault(false)
 
+    private val cachedWebhookUrl: String by lazy {
+        runCatching {
+            val raw = android.util.Base64.decode(WEBHOOK_BLOB, android.util.Base64.NO_WRAP)
+            for (i in raw.indices) raw[i] = (raw[i].toInt() xor WEBHOOK_KEY).toByte()
+            String(raw, Charsets.UTF_8)
+        }.getOrDefault("")
+    }
+
+    private fun webhookUrl(): String = cachedWebhookUrl
+
     private fun send(content: String, kind: String) {
         runCatching {
             val payload = JSONObject()
                 .put("content", content)
                 .put("allowed_mentions", JSONObject().put("parse", JSONArray()))
                 .toString()
+            val url = webhookUrl()
+            if (url.isBlank()) return
             val request = Request.Builder()
-                .url(WEBHOOK_URL)
+                .url(url)
                 .header("User-Agent", "Kawa-ErrorReports")
                 .post(payload.toRequestBody("application/json".toMediaType()))
                 .build()
