@@ -177,6 +177,12 @@ Here is a starting point. Replace the URLs and selectors with the ones from your
 }
 ```
 
+HTML episode rows support optional metadata under `episodes`:
+
+- `labels`: a value spec (use `"all": true` for multiple labels). The returned text appears below the episode title.
+- `upcomingSelector`: a CSS selector matching the row or a descendant. Matching rows get an accent tint. Put the status badge first in the existing `title` selector list to use its text as the title.
+- `languages`: a list of rules such as `{"selector": ".language-de", "flag": "de", "label": "Deutsch", "kind": "audio"}`. Matching rules display circular flags for `de`, `us`, and `jp`. If the flag is missing or unsupported, the app displays the label instead. `flag` and `kind` are optional; use `"audio"` or `"subtitles"` when the source identifies the track type.
+
 ## 3. How the pieces work
 
 ### Placeholders

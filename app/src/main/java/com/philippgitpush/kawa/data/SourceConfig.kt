@@ -368,6 +368,8 @@ data class JsonEpisodesConfig(
     val titleFallbackPrefix: String = "Episode",
 )
 
+data class EpisodeLanguageRule(val selector: String, val language: EpisodeLanguage)
+
 data class EpisodesConfig(
     val request: RequestConfig,
     val rowSelector: String,
@@ -377,6 +379,9 @@ data class EpisodesConfig(
     val title: List<ValueSpec> = emptyList(),
     val originalTitle: List<ValueSpec> = emptyList(),
     val providers: ValueSpec? = null,
+    val labels: ValueSpec? = null,
+    val upcomingSelector: String? = null,
+    val languages: List<EpisodeLanguageRule> = emptyList(),
     val titleFallbackPrefix: String = "Episode",
 )
 
@@ -704,6 +709,25 @@ object SourcePackageParser {
                 title = parseValueSpecs(e.opt("title")),
                 originalTitle = parseValueSpecs(e.opt("originalTitle")),
                 providers = e.optJSONObject("providers")?.let(::parseValueSpec),
+                labels = e.optJSONObject("labels")?.let(::parseValueSpec),
+                upcomingSelector = e.strOrNull("upcomingSelector"),
+                languages = e.optJSONArray("languages")?.let { rules ->
+                    (0 until rules.length()).mapNotNull { index ->
+                        val rule = rules.optJSONObject(index) ?: return@mapNotNull null
+                        val selector = rule.strOrNull("selector") ?: return@mapNotNull null
+                        val label = rule.strOrNull("label") ?: return@mapNotNull null
+                        EpisodeLanguageRule(
+                            selector = selector,
+                            language = EpisodeLanguage(
+                                flag = rule.strOrNull("flag"),
+                                label = label,
+                                kind = EpisodeLanguageKind.entries.firstOrNull {
+                                    it.name.equals(rule.optString("kind"), ignoreCase = true)
+                                },
+                            ),
+                        )
+                    }
+                }.orEmpty(),
                 titleFallbackPrefix = e.optString("titleFallbackPrefix", "Episode"),
             )
         } else null

@@ -15,7 +15,7 @@ object ContentCache {
     private const val TTL_MEDIA_LIST_MS = 6L * 60 * 60 * 1000
 
     private fun detailsKey(sourceId: String, mediaId: String) = "details|$sourceId|$mediaId"
-    private fun episodesKey(sourceId: String, seasonId: String) = "episodes|$sourceId|$seasonId"
+    private fun episodesKey(sourceId: String, seasonId: String) = "episodes-v3|$sourceId|$seasonId"
     private fun genresKey(sourceId: String) = "genres|$sourceId"
     private fun mediaListKey(sourceId: String, requestKey: String) = "list|$sourceId|$requestKey"
 
@@ -203,7 +203,18 @@ object ContentCache {
                 put("title", ep.title)
                 put("titleOriginal", ep.titleOriginal ?: "")
                 put("id", ep.id)
-                put("providers", JSONArray().apply { ep.providers.forEach { put(it) } })
+                put("providers", JSONArray(ep.providers))
+                put("labels", JSONArray(ep.labels))
+                put("upcoming", ep.upcoming)
+                put("languages", JSONArray().apply {
+                    ep.languages.forEach { language ->
+                        put(JSONObject().apply {
+                            put("flag", language.flag)
+                            put("label", language.label)
+                            put("kind", language.kind?.name)
+                        })
+                    }
+                })
             })
         }
     }.toString()
@@ -227,6 +238,23 @@ object ContentCache {
                     titleOriginal = o.optString("titleOriginal").takeIf { it.isNotBlank() },
                     id = id,
                     providers = providers,
+                    labels = o.optJSONArray("labels")?.let { labels ->
+                        (0 until labels.length()).mapNotNull { labels.optString(it).takeIf(String::isNotBlank) }
+                    }.orEmpty(),
+                    upcoming = o.optBoolean("upcoming"),
+                    languages = o.optJSONArray("languages")?.let { languages ->
+                        (0 until languages.length()).mapNotNull { index ->
+                            val language = languages.optJSONObject(index) ?: return@mapNotNull null
+                            val label = language.optString("label").takeIf(String::isNotBlank) ?: return@mapNotNull null
+                            EpisodeLanguage(
+                                flag = language.optString("flag").takeIf(String::isNotBlank),
+                                label = label,
+                                kind = EpisodeLanguageKind.entries.firstOrNull {
+                                    it.name.equals(language.optString("kind"), ignoreCase = true)
+                                },
+                            )
+                        }
+                    }.orEmpty(),
                 )
             )
         }

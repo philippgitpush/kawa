@@ -50,7 +50,15 @@ data class EpisodeItem(
     val titleOriginal: String? = null,
     val id: String,
     val providers: List<String> = emptyList(),
+    val labels: List<String> = emptyList(),
+    val upcoming: Boolean = false,
+    val languages: List<EpisodeLanguage> = emptyList(),
 )
+
+@Immutable
+data class EpisodeLanguage(val flag: String?, val label: String, val kind: EpisodeLanguageKind? = null)
+
+enum class EpisodeLanguageKind { AUDIO, SUBTITLES }
 
 enum class LanguageKind { DUB, SUB, ORIGINAL }
 

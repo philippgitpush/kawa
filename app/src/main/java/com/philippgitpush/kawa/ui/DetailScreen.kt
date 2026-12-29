@@ -15,7 +15,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
@@ -68,6 +70,8 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -82,6 +86,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -94,6 +100,7 @@ import com.philippgitpush.kawa.data.ContentCache
 import com.philippgitpush.kawa.data.ErrorReports
 import com.philippgitpush.kawa.data.EpisodeArt
 import com.philippgitpush.kawa.data.EpisodeItem
+import com.philippgitpush.kawa.data.EpisodeLanguageKind
 import com.philippgitpush.kawa.data.I18n
 import com.philippgitpush.kawa.data.LanguageKind
 import com.philippgitpush.kawa.data.MediaDetails
@@ -1913,11 +1920,16 @@ private fun EpisodeRow(
         onLongClick = onLongClick,
     ) { focused ->
         val shape = EpisodeShape
+        val rowColor = when {
+            episode.upcoming -> EpisodeScheduleColor.copy(alpha = if (focused) 0.16f else 0.07f)
+            focused -> Palette.Raised.copy(alpha = 0.62f)
+            else -> Color.Transparent
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(shape)
-                .background(if (focused) Palette.Raised.copy(alpha = 0.62f) else Color.Transparent)
+                .background(rowColor)
                 .then(if (focused) Modifier.border(1.dp, Palette.HairlineStrong, shape) else Modifier)
                 .padding(10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1993,22 +2005,87 @@ private fun EpisodeRow(
             }
             Spacer(Modifier.width(if (portrait) 8.dp else 22.dp))
             Column(Modifier.weight(1f)) {
-                Text(
-                    text = titleText,
-                    color = Palette.Text,
-                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (!episode.titleOriginal.isNullOrBlank() && episode.titleOriginal != episode.title) {
+                val marquee = if (focused) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier
+                if (!episode.upcoming || showNumber) {
+                    Text(
+                        text = if (episode.upcoming) t("media.episode", episode.number) else titleText,
+                        color = Palette.Text,
+                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp),
+                        modifier = Modifier.fillMaxWidth().then(marquee),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (!episode.upcoming && !episode.titleOriginal.isNullOrBlank() && episode.titleOriginal != episode.title) {
                     Spacer(Modifier.height(3.dp))
                     Text(
                         text = episode.titleOriginal,
                         color = Palette.Muted,
                         style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.fillMaxWidth().then(marquee),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+                if (episode.upcoming || episode.labels.isNotEmpty()) {
+                    if (!episode.upcoming || showNumber) Spacer(Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (episode.upcoming) {
+                            EpisodeBadge(EpisodeScheduleColor, emphasis = true) {
+                                Text(
+                                    episode.title,
+                                    color = EpisodeScheduleColor,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        }
+                        val labelColor = if (episode.upcoming) EpisodeScheduleColor else Palette.Secondary
+                        episode.labels.forEach { label ->
+                            EpisodeBadge(labelColor) {
+                                Text(label, color = labelColor, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+                if (episode.languages.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        val groups = episode.languages.groupBy { it.kind }
+                        (EpisodeLanguageKind.entries + listOf(null)).forEach { kind ->
+                            val languages = groups[kind]?.distinctBy { it.label } ?: return@forEach
+                            val (role, tint) = when (kind) {
+                                EpisodeLanguageKind.AUDIO -> t("detail.badge_audio") to Palette.AccentHigh
+                                EpisodeLanguageKind.SUBTITLES -> t("detail.badge_subtitles") to EpisodeSubtitleColor
+                                null -> t("detail.badge_language") to Palette.Secondary
+                            }
+                            EpisodeBadge(tint) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = role,
+                                        modifier = Modifier.align(Alignment.CenterVertically),
+                                        color = tint,
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                    languages.forEach { language ->
+                                        EpisodeFlag(
+                                            language.flag,
+                                            language.label,
+                                            Modifier.align(Alignment.CenterVertically)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 if (episode.providers.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
@@ -2056,6 +2133,63 @@ private fun EpisodeRow(
                         color = Palette.AccentHigh,
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private val EpisodeScheduleColor = Color(0xFFFFCF78)
+private val EpisodeSubtitleColor = Color(0xFFCAB6FF)
+
+@Composable
+private fun EpisodeBadge(tint: Color, emphasis: Boolean = false, content: @Composable () -> Unit) {
+    Row(
+        modifier = Modifier.clip(ProviderShape)
+            .background(tint.copy(alpha = if (emphasis) 0.22f else 0.10f))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) { content() }
+}
+
+@Composable
+private fun EpisodeFlag(flag: String?, label: String, modifier: Modifier = Modifier) {
+    val code = flag?.trim()?.lowercase()
+    if (code != "de" && code != "us" && code != "jp") {
+        Text(label, modifier, color = Palette.Text, style = MaterialTheme.typography.labelSmall)
+        return
+    }
+
+    Canvas(
+        modifier.size(16.dp)
+            .clip(CircleShape)
+            .border(1.dp, Color.White, CircleShape)
+            .semantics { contentDescription = label },
+    ) {
+        if (code == "jp") {
+            drawRect(Color.White)
+            drawCircle(Color(0xFFBC002D), radius = size.minDimension * 0.28f)
+        } else if (code == "de") {
+            val stripe = size.height / 3f
+            drawRect(Color(0xFF171717), size = Size(size.width, stripe))
+            drawRect(Color(0xFFDD0000), Offset(0f, stripe), Size(size.width, stripe))
+            drawRect(Color(0xFFFFCE00), Offset(0f, 2 * stripe), Size(size.width, stripe))
+        } else {
+            drawRect(Color.White)
+            val stripe = size.height / 13f
+            for (index in 0 until 13 step 2) {
+                drawRect(Color(0xFFB22234), Offset(0f, index * stripe), Size(size.width, stripe))
+            }
+            val canton = Size(size.width * 0.42f, stripe * 7f)
+            drawRect(Color(0xFF3C3B6E), size = canton)
+            for (row in 1..2) {
+                for (column in 1..3) {
+                    drawCircle(
+                        Color.White,
+                        stripe * 0.44f,
+                        Offset(canton.width * column / 4f, canton.height * row / 3f)
                     )
                 }
             }

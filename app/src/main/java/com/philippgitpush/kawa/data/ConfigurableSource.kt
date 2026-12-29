@@ -1345,7 +1345,14 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
             val title = evalSpecs(cfg.title, ctx) ?: "${cfg.titleFallbackPrefix} $number"
             val original = evalSpecs(cfg.originalTitle, ctx)?.takeIf { it != title }
             val providers = cfg.providers?.let { evalListSpec(it, ctx) } ?: emptyList()
-            EpisodeItem(number, title, original, path, providers)
+            fun matches(selector: String) = runCatching { row.`is`(selector) || row.selectFirst(selector) != null }
+                .getOrDefault(false)
+            EpisodeItem(
+                number, title, original, path, providers,
+                labels = cfg.labels?.let { evalListSpec(it, ctx).distinct() }.orEmpty(),
+                upcoming = cfg.upcomingSelector?.let(::matches) == true,
+                languages = cfg.languages.filter { matches(it.selector) }.map { it.language }.distinct(),
+            )
         }.distinctBy { it.id }
     }
 
