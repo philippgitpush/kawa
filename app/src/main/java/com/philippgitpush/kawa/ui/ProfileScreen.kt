@@ -1,5 +1,6 @@
 package com.philippgitpush.kawa.ui
 
+import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -61,12 +64,20 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.philippgitpush.kawa.R
 import com.philippgitpush.kawa.data.Profile
 import com.philippgitpush.kawa.data.t
+
+@Composable
+private fun useNarrowProfileLayout(width: Dp): Boolean {
+    val uiMode = LocalConfiguration.current.uiMode
+    return (uiMode and Configuration.UI_MODE_TYPE_MASK) !=
+            Configuration.UI_MODE_TYPE_TELEVISION && (width < 600.dp || isHandheldPortrait())
+}
 
 private val EditorRowShape = RoundedCornerShape(12.dp)
 private val PickerTileShape = RoundedCornerShape(10.dp)
@@ -248,54 +259,58 @@ fun ProfileEditorScreen(
         onSave(name.trim().ifBlank { t("settings.tab.profile") }, seed, colorIndex)
     }
 
-    when (screen) {
-        EditorScreen.MAIN -> EditorMainScreen(
-            title = title,
-            name = name,
-            onNameChange = { name = it },
-            seed = seed,
-            colorIndex = colorIndex,
-            nameFocus = nameFocus,
-            avatarRowFocus = avatarRowFocus,
-            backgroundRowFocus = backgroundRowFocus,
-            saveFocus = saveFocus,
-            onFocusTarget = { lastMainTarget = it },
-            saveLabel = saveLabel,
-            onSubmit = { submit() },
-            onOpenAvatar = {
-                returnFocus = EditorScreen.AVATAR
-                screen = EditorScreen.AVATAR
-            },
-            onOpenBackground = {
-                returnFocus = EditorScreen.BACKGROUND
-                screen = EditorScreen.BACKGROUND
-            },
-        )
+    val handheld = (LocalConfiguration.current.uiMode and Configuration.UI_MODE_TYPE_MASK) !=
+            Configuration.UI_MODE_TYPE_TELEVISION
+    Box(Modifier.fillMaxSize().background(Palette.Bg).then(if (handheld) Modifier.safeDrawingPadding() else Modifier)) {
+        when (screen) {
+                EditorScreen.MAIN -> EditorMainScreen(
+                    title = title,
+                    name = name,
+                    onNameChange = { name = it },
+                    seed = seed,
+                    colorIndex = colorIndex,
+                    nameFocus = nameFocus,
+                    avatarRowFocus = avatarRowFocus,
+                    backgroundRowFocus = backgroundRowFocus,
+                    saveFocus = saveFocus,
+                    onFocusTarget = { lastMainTarget = it },
+                    saveLabel = saveLabel,
+                    onSubmit = { submit() },
+                    onOpenAvatar = {
+                        returnFocus = EditorScreen.AVATAR
+                        screen = EditorScreen.AVATAR
+                    },
+                    onOpenBackground = {
+                        returnFocus = EditorScreen.BACKGROUND
+                        screen = EditorScreen.BACKGROUND
+                    },
+                )
 
-        EditorScreen.AVATAR -> AvatarPickerScreen(
-            title = "Avatar",
-            seeds = options,
-            selectedSeed = seed,
-            colorIndex = colorIndex,
-            name = name,
-            onPick = {
-                seed = it
-                screen = EditorScreen.MAIN
-            },
-            onBack = { screen = EditorScreen.MAIN },
-        )
+                EditorScreen.AVATAR -> AvatarPickerScreen(
+                    title = "Avatar",
+                    seeds = options,
+                    selectedSeed = seed,
+                    colorIndex = colorIndex,
+                    name = name,
+                    onPick = {
+                        seed = it
+                        screen = EditorScreen.MAIN
+                    },
+                    onBack = { screen = EditorScreen.MAIN },
+                )
 
-        EditorScreen.BACKGROUND -> BackgroundPickerScreen(
-            title = t("profile.background"),
-            selectedIndex = colorIndex,
-            seed = seed,
-            name = name,
-            onPick = {
-                colorIndex = it
-                screen = EditorScreen.MAIN
-            },
-            onBack = { screen = EditorScreen.MAIN },
-        )
+                EditorScreen.BACKGROUND -> BackgroundPickerScreen(
+                    title = t("profile.background"),
+                    selectedIndex = colorIndex,
+                    seed = seed,
+                    name = name,
+                    onPick = {
+                        colorIndex = it
+                        screen = EditorScreen.MAIN
+                    },
+                    onBack = { screen = EditorScreen.MAIN },
+                )
+        }
     }
 }
 
@@ -318,16 +333,18 @@ private fun EditorMainScreen(
 ) {
     val navFocus = LocalFocusActiveNavTab.current
     BoxWithConstraints(Modifier.fillMaxSize()) {
+        val narrow = useNarrowProfileLayout(maxWidth)
         val compact = maxWidth < 1400.dp || maxHeight < 620.dp
-        val hPad = if (compact) 30.dp else 44.dp
+        val hPad = if (narrow) 16.dp else if (compact) 30.dp else 44.dp
         val gap = if (compact) 26.dp else 40.dp
         val previewCol = if (compact) 280.dp else 440.dp
-        val previewSize = if (compact) 208.dp else 240.dp
+        val previewSize = if (narrow) 96.dp else if (compact) 208.dp else 240.dp
         val thumbSize = if (compact) 46.dp else 54.dp
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .then(if (narrow) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                 .padding(horizontal = hPad)
                 .padding(top = if (compact) 24.dp else 28.dp, bottom = if (compact) 24.dp else 28.dp),
         ) {
@@ -337,12 +354,9 @@ private fun EditorMainScreen(
                 style = if (compact) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.headlineMedium,
             )
             Spacer(Modifier.height(if (compact) 10.dp else 14.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(gap),
-            ) {
-                Column(Modifier.weight(1f).fillMaxHeight()) {
-                    Spacer(Modifier.weight(1f))
+            val form: @Composable (Modifier) -> Unit = { modifier ->
+                Column(modifier) {
+                    if (!narrow) Spacer(Modifier.weight(1f))
                     Text(
                         text = "Name",
                         color = Palette.Muted,
@@ -413,33 +427,36 @@ private fun EditorMainScreen(
                                 .border(1.dp, Palette.HairlineStrong, shape),
                         )
                     }
-                    Spacer(Modifier.weight(1f))
+                    if (narrow) Spacer(Modifier.height(16.dp)) else Spacer(Modifier.weight(1f))
                     PrimaryButton(
                         text = saveLabel,
+                        fillWidth = narrow,
                         onClick = onSubmit,
-                        modifier = Modifier.directionKeyHandler { key ->
-                            when (key) {
-                                Key.DirectionLeft -> {
-                                    navFocus()
-                                    true
-                                }
+                        modifier = (if (narrow) Modifier.fillMaxWidth().height(48.dp) else Modifier)
+                            .directionKeyHandler { key ->
+                                when (key) {
+                                    Key.DirectionLeft -> {
+                                        navFocus()
+                                        true
+                                    }
 
-                                Key.DirectionUp -> {
-                                    backgroundRowFocus.requestFocus()
-                                    true
-                                }
+                                    Key.DirectionUp -> {
+                                        backgroundRowFocus.requestFocus()
+                                        true
+                                    }
 
-                                Key.DirectionDown, Key.DirectionRight -> true
-                                else -> false
-                            }
-                        },
+                                    Key.DirectionDown, Key.DirectionRight -> true
+                                    else -> false
+                                }
+                            },
                         focusRequester = saveFocus,
                         onFocusChanged = { focused -> if (focused) onFocusTarget(3) },
                     )
                 }
-
+            }
+            val preview: @Composable (Modifier) -> Unit = { modifier ->
                 Column(
-                    modifier = Modifier.width(previewCol).fillMaxHeight(),
+                    modifier = modifier,
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
@@ -455,6 +472,19 @@ private fun EditorMainScreen(
                         color = Palette.Muted,
                         style = MaterialTheme.typography.bodySmall,
                     )
+                }
+            }
+            if (narrow) {
+                preview(Modifier.fillMaxWidth())
+                Spacer(Modifier.height(16.dp))
+                form(Modifier.fillMaxWidth())
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(gap),
+                ) {
+                    form(Modifier.weight(1f).fillMaxHeight())
+                    preview(Modifier.width(previewCol).fillMaxHeight())
                 }
             }
         }
@@ -565,13 +595,14 @@ private fun AvatarPickerScreen(
     val scope = rememberCoroutineScope()
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
+        val narrow = useNarrowProfileLayout(maxWidth)
         val compact = maxWidth < 1400.dp || maxHeight < 620.dp
-        val hPad = if (compact) 30.dp else 44.dp
+        val hPad = if (narrow) 16.dp else if (compact) 30.dp else 44.dp
         val gapBetween = if (compact) 26.dp else 40.dp
         val previewCol = if (compact) 280.dp else 440.dp
         val previewSize = if (compact) 208.dp else 240.dp
         val gap = if (compact) 8.dp else 12.dp
-        val columns = if (compact) 6 else 8
+        val columns = if (narrow) ((maxWidth.value - 24) / 56).toInt().coerceIn(1, 6) else if (compact) 6 else 8
         val gridState = rememberLazyGridState(
             initialFirstVisibleItemIndex = (startIndex / columns) * columns
         )
@@ -604,17 +635,12 @@ private fun AvatarPickerScreen(
                 style = if (compact) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.headlineMedium,
             )
             Spacer(Modifier.height(if (compact) 10.dp else 14.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(gapBetween),
-            ) {
+            val grid: @Composable (Modifier) -> Unit = { modifier ->
                 CompositionLocalProvider(LocalManagedFocusScroll provides true) {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),
                         state = gridState,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
+                        modifier = modifier
                             .then(rememberSoftEdgeFade(gridState, top = 18.dp, bottom = 28.dp)),
                         horizontalArrangement = Arrangement.spacedBy(gap),
                         verticalArrangement = Arrangement.spacedBy(gap),
@@ -688,14 +714,34 @@ private fun AvatarPickerScreen(
                         }
                     }
                 }
+            }
+            if (narrow) {
                 AvatarPreviewColumn(
                     name = name,
                     colorIndex = colorIndex,
                     seed = previewSeed,
-                    width = previewCol,
-                    previewSize = previewSize,
-                    gap = if (compact) 12.dp else 16.dp,
+                    width = this@BoxWithConstraints.maxWidth,
+                    stacked = true,
+                    previewSize = 64.dp,
+                    gap = 4.dp,
                 )
+                Spacer(Modifier.height(8.dp))
+                grid(Modifier.fillMaxWidth().weight(1f))
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(gapBetween),
+                ) {
+                    grid(Modifier.weight(1f).fillMaxHeight())
+                    AvatarPreviewColumn(
+                        name = name,
+                        colorIndex = colorIndex,
+                        seed = previewSeed,
+                        width = previewCol,
+                        previewSize = previewSize,
+                        gap = if (compact) 12.dp else 16.dp,
+                    )
+                }
             }
         }
     }
@@ -722,13 +768,14 @@ private fun BackgroundPickerScreen(
     val scope = rememberCoroutineScope()
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
+        val narrow = useNarrowProfileLayout(maxWidth)
         val compact = maxWidth < 1400.dp || maxHeight < 620.dp
-        val hPad = if (compact) 30.dp else 44.dp
+        val hPad = if (narrow) 16.dp else if (compact) 30.dp else 44.dp
         val gapBetween = if (compact) 26.dp else 40.dp
         val previewCol = if (compact) 280.dp else 440.dp
         val previewSize = if (compact) 208.dp else 240.dp
         val gap = if (compact) 8.dp else 12.dp
-        val columns = if (compact) 6 else 8
+        val columns = if (narrow) ((maxWidth.value - 24) / 56).toInt().coerceIn(1, 6) else if (compact) 6 else 8
         val gridState = rememberLazyGridState(
             initialFirstVisibleItemIndex = (startIndex / columns) * columns
         )
@@ -761,17 +808,12 @@ private fun BackgroundPickerScreen(
                 style = if (compact) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.headlineMedium,
             )
             Spacer(Modifier.height(if (compact) 10.dp else 14.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(gapBetween),
-            ) {
+            val grid: @Composable (Modifier) -> Unit = { modifier ->
                 CompositionLocalProvider(LocalManagedFocusScroll provides true) {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),
                         state = gridState,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
+                        modifier = modifier
                             .then(rememberSoftEdgeFade(gridState, top = 18.dp, bottom = 28.dp)),
                         horizontalArrangement = Arrangement.spacedBy(gap),
                         verticalArrangement = Arrangement.spacedBy(gap),
@@ -844,14 +886,34 @@ private fun BackgroundPickerScreen(
                         }
                     }
                 }
+            }
+            if (narrow) {
                 BackgroundPreviewColumn(
                     name = name,
                     seed = seed,
                     previewIndex = previewIndex,
-                    width = previewCol,
-                    previewSize = previewSize,
-                    gap = if (compact) 12.dp else 16.dp,
+                    width = this@BoxWithConstraints.maxWidth,
+                    stacked = true,
+                    previewSize = 64.dp,
+                    gap = 4.dp,
                 )
+                Spacer(Modifier.height(8.dp))
+                grid(Modifier.fillMaxWidth().weight(1f))
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(gapBetween),
+                ) {
+                    grid(Modifier.weight(1f).fillMaxHeight())
+                    BackgroundPreviewColumn(
+                        name = name,
+                        seed = seed,
+                        previewIndex = previewIndex,
+                        width = previewCol,
+                        previewSize = previewSize,
+                        gap = if (compact) 12.dp else 16.dp,
+                    )
+                }
             }
         }
     }
@@ -868,11 +930,12 @@ private fun AvatarPreviewColumn(
     width: Dp,
     previewSize: Dp,
     gap: Dp,
+    stacked: Boolean = false,
 ) {
     val effectiveSeed = seed.value
     val displayName = remember(name) { name.ifBlank { "?" } }
     Column(
-        modifier = Modifier.width(width).fillMaxHeight(),
+        modifier = if (stacked) Modifier.fillMaxWidth() else Modifier.width(width).fillMaxHeight(),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -899,11 +962,12 @@ private fun BackgroundPreviewColumn(
     width: Dp,
     previewSize: Dp,
     gap: Dp,
+    stacked: Boolean = false,
 ) {
     val colorIndex = previewIndex.value
     val displayName = remember(name) { name.ifBlank { "?" } }
     Column(
-        modifier = Modifier.width(width).fillMaxHeight(),
+        modifier = if (stacked) Modifier.fillMaxWidth() else Modifier.width(width).fillMaxHeight(),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {

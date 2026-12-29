@@ -1,5 +1,6 @@
 package com.philippgitpush.kawa.ui
 
+import android.content.res.Configuration
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -50,8 +51,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -84,6 +87,15 @@ private const val UpdateRowKey = "update"
 private val EmptyFeed = HomeFeed(emptyList(), emptyList())
 private val RowContentPadding = PaddingValues(horizontal = 40.dp, vertical = 4.dp)
 private val RowArrangement = Arrangement.spacedBy(16.dp)
+private val PortraitRowContentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
+private val PortraitRowArrangement = Arrangement.spacedBy(12.dp)
+
+@Composable
+internal fun usePortraitScreenLayout(): Boolean {
+    val configuration = LocalConfiguration.current
+    return configuration.orientation == Configuration.ORIENTATION_PORTRAIT &&
+        (configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) != Configuration.UI_MODE_TYPE_TELEVISION
+}
 private val FeedRowKey: (HomeRow) -> Any = { it.title }
 private val FeedRowContentType: (HomeRow) -> Any? = { "feedRow" }
 private val ContinueItemKey: (Int, ProgressEntry) -> Any = { _, entry -> entry.key }
@@ -124,10 +136,12 @@ private fun ProgressEntry.toSummary() = MediaSummary(
 @Composable
 fun HomeScreen(
     activeSourceId: String,
+    dockPadding: Dp = 0.dp,
     onOpenDetail: (MediaSummary) -> Unit,
     onOpenPlayer: (Route.Player) -> Unit,
     onOpenSourcesSettings: () -> Unit,
 ) {
+    val portrait = usePortraitScreenLayout()
     val sourceRevision = Sources.revision
     val enabledSources = remember(sourceRevision) { Sources.enabled }
     if (enabledSources.isEmpty()) {
@@ -618,7 +632,10 @@ fun HomeScreen(
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(top = 18.dp, bottom = 36.dp),
+                                contentPadding = PaddingValues(
+                                    top = if (portrait) 8.dp else 18.dp,
+                                    bottom = dockPadding + (if (portrait) 16.dp else 36.dp),
+                                ),
                             ) {
                                 update?.let { currentUpdate ->
                                     item(key = UpdateRowKey, contentType = "update") {
@@ -652,6 +669,7 @@ fun HomeScreen(
                                         ContinueRow(
                                             sourceId = source.id,
                                             entries = continueEntries,
+                                            portrait = portrait,
                                             onClick = resume,
                                             onLongClick = openActionMenu,
                                             controllers = rowControllers,
@@ -680,6 +698,7 @@ fun HomeScreen(
                                     FeedRow(
                                         sourceId = source.id,
                                         row = row,
+                                        portrait = portrait,
                                         onClick = openDetail,
                                         onLongClick = openMediaMenu,
                                         controllers = rowControllers,
@@ -849,6 +868,7 @@ fun HomeScreen(
 private fun ContinueRow(
     sourceId: String,
     entries: List<ProgressEntry>,
+    portrait: Boolean,
     onClick: (ProgressEntry) -> Unit,
     onLongClick: (ProgressEntry) -> Unit,
     controllers: MutableMap<String, RowFocusController>,
@@ -938,13 +958,16 @@ private fun ContinueRow(
             text = t("home.continue_watching"),
             color = Palette.Text,
             style = MaterialTheme.typography.titleLarge,
-            modifier = Modifier.padding(horizontal = 40.dp, vertical = 10.dp),
+            modifier = Modifier.padding(
+                horizontal = if (portrait) 16.dp else 40.dp,
+                vertical = if (portrait) 8.dp else 10.dp,
+            ),
         )
         LazyRow(
             state = rowState,
             modifier = keyModifier,
-            contentPadding = RowContentPadding,
-            horizontalArrangement = RowArrangement,
+            contentPadding = if (portrait) PortraitRowContentPadding else RowContentPadding,
+            horizontalArrangement = if (portrait) PortraitRowArrangement else RowArrangement,
         ) {
             itemsIndexed(
                 entries,
@@ -964,6 +987,8 @@ private fun ContinueRow(
                 }
                 ContinueCard(
                     entry = entry,
+                    width = if (portrait) 240.dp else 288.dp,
+                    height = if (portrait) 135.dp else 162.dp,
                     onClick = itemClick,
                     onFocus = itemFocus,
                     onLongClick = itemLongClick,
@@ -978,6 +1003,7 @@ private fun ContinueRow(
 private fun FeedRow(
     sourceId: String,
     row: HomeRow,
+    portrait: Boolean,
     onClick: (MediaSummary) -> Unit,
     onLongClick: (MediaSummary) -> Unit,
     controllers: MutableMap<String, RowFocusController>,
@@ -1067,15 +1093,18 @@ private fun FeedRow(
             text = row.title,
             color = Palette.Text,
             style = MaterialTheme.typography.titleLarge,
-            modifier = Modifier.padding(horizontal = 40.dp, vertical = 10.dp),
+            modifier = Modifier.padding(
+                horizontal = if (portrait) 16.dp else 40.dp,
+                vertical = if (portrait) 8.dp else 10.dp,
+            ),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         LazyRow(
             state = rowState,
             modifier = keyModifier,
-            contentPadding = RowContentPadding,
-            horizontalArrangement = RowArrangement,
+            contentPadding = if (portrait) PortraitRowContentPadding else RowContentPadding,
+            horizontalArrangement = if (portrait) PortraitRowArrangement else RowArrangement,
         ) {
             itemsIndexed(
                 row.items,
@@ -1097,9 +1126,12 @@ private fun FeedRow(
                         }
                     }
                 }
-                Column(Modifier.width(148.dp)) {
+                val cardWidth = if (portrait) 128.dp else 148.dp
+                Column(Modifier.width(cardWidth)) {
                     PosterCard(
                         item = item,
+                        width = cardWidth,
+                        height = cardWidth * 1.5f,
                         onClick = itemClick,
                         onFocus = itemFocus,
                         onLongClick = itemLongClick,

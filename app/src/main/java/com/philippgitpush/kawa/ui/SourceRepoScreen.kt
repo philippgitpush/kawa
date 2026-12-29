@@ -75,6 +75,7 @@ internal fun RepoCard(
     refreshing: Boolean,
     onRefresh: () -> Unit,
     onRemove: () -> Unit,
+    stacked: Boolean = false,
     modifier: Modifier = Modifier,
     refreshModifier: Modifier = Modifier,
     removeModifier: Modifier = Modifier,
@@ -91,35 +92,32 @@ internal fun RepoCard(
         initialDelayMillis = 600,
         velocity = 32.dp,
     )
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(Palette.Card)
-            .border(1.dp, Palette.Hairline, shape)
-            .onFocusChanged { cardFocused = it.hasFocus }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Column(Modifier.weight(1f)) {
+    val cardModifier = modifier
+        .fillMaxWidth()
+        .clip(shape)
+        .background(Palette.Card)
+        .border(1.dp, Palette.Hairline, shape)
+        .onFocusChanged { cardFocused = it.hasFocus }
+        .padding(horizontal = 16.dp, vertical = 12.dp)
+    val details: @Composable (Modifier) -> Unit = { detailsModifier ->
+        Column(detailsModifier) {
             Text(
                 text = if (repo.version != null) t("repo.name_version", repo.name, repo.version) else repo.name,
                 color = Palette.Text,
                 style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Clip,
-                modifier = marquee,
+                maxLines = if (stacked) 2 else 1,
+                softWrap = stacked,
+                overflow = if (stacked) TextOverflow.Ellipsis else TextOverflow.Clip,
+                modifier = if (stacked) Modifier else marquee,
             )
             Text(
                 text = repo.url,
                 color = Palette.Muted,
                 style = MaterialTheme.typography.bodySmall,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Clip,
-                modifier = marquee,
+                maxLines = if (stacked) 2 else 1,
+                softWrap = stacked,
+                overflow = if (stacked) TextOverflow.Ellipsis else TextOverflow.Clip,
+                modifier = if (stacked) Modifier else marquee,
             )
             if (repo.fetchedAt != null) {
                 Text(
@@ -140,27 +138,48 @@ internal fun RepoCard(
                 )
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            // Stay focusable while busy so focus is not dropped; callbacks ignore activation.
-            SecondaryButton(
-                text = t("repo.refresh"),
-                enabled = true,
-                loading = refreshing,
-                onClick = onRefresh,
-                modifier = refreshModifier,
-                focusRequester = refreshFocusRequester,
-                onFocusChanged = onRefreshFocusChanged,
-            )
-            SecondaryButton(
-                text = t("repo.delete_repo"),
-                icon = KawaIcons.Trash,
-                enabled = true,
-                destructive = true,
-                onClick = onRemove,
-                modifier = removeModifier,
-                focusRequester = removeFocusRequester,
-                onFocusChanged = onRemoveFocusChanged,
-            )
+    }
+    val actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
+        // Stay focusable while busy so focus is not dropped; callbacks ignore activation.
+        SecondaryButton(
+            text = t("repo.refresh"),
+            enabled = true,
+            loading = refreshing,
+            onClick = onRefresh,
+            modifier = if (stacked) refreshModifier.weight(1f) else refreshModifier,
+            contentPaddingHorizontal = if (stacked) 8.dp else 22.dp,
+            height = if (stacked) 48.dp else 46.dp,
+            fillWidth = stacked,
+            focusRequester = refreshFocusRequester,
+            onFocusChanged = onRefreshFocusChanged,
+        )
+        SecondaryButton(
+            text = t("repo.delete_repo"),
+            icon = KawaIcons.Trash,
+            enabled = true,
+            destructive = true,
+            onClick = onRemove,
+            modifier = if (stacked) removeModifier.weight(1f) else removeModifier,
+            contentPaddingHorizontal = if (stacked) 8.dp else 22.dp,
+            height = if (stacked) 48.dp else 46.dp,
+            fillWidth = stacked,
+            focusRequester = removeFocusRequester,
+            onFocusChanged = onRemoveFocusChanged,
+        )
+    }
+    if (stacked) {
+        Column(cardModifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            details(Modifier.fillMaxWidth())
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), content = actions)
+        }
+    } else {
+        Row(
+            cardModifier,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            details(Modifier.weight(1f))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), content = actions)
         }
     }
 }

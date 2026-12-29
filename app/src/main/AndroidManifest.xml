@@ -41,7 +41,7 @@
             android:exported="true"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode"
             android:launchMode="singleTask"
-            android:screenOrientation="landscape"
+
             android:theme="@style/Theme.Kawa"
             android:windowSoftInputMode="adjustNothing">
             <intent-filter>

@@ -108,8 +108,7 @@ private val ResultShape = RoundedCornerShape(10.dp)
 private val YearDialogShape = RoundedCornerShape(16.dp)
 private val YearMenuShape = RoundedCornerShape(8.dp)
 
-private val GenreColumns = GridCells.Fixed(3)
-private val GenreGridPadding = PaddingValues(bottom = 32.dp, top = 2.dp)
+
 private val GenreGridHArrangement = Arrangement.spacedBy(14.dp)
 private val GenreGridVArrangement = Arrangement.spacedBy(12.dp)
 private val GenreItemKey: (Int, GenreRef) -> Any = { _, genre -> genre.id }
@@ -120,6 +119,7 @@ private val ResultItemContentType: (Int, MediaSummary) -> Any? = { _, _ -> "resu
 @Composable
 fun SearchScreen(
     sourceId: String,
+    dockPadding: Dp = 0.dp,
     onOpenDetail: (MediaSummary) -> Unit,
     onOpenSourcesSettings: () -> Unit,
 ) {
@@ -154,6 +154,7 @@ fun SearchScreen(
     val genreController = mem.genreGrid
     val resultController = mem.resultGrid
     val scope = rememberCoroutineScope()
+    val portrait = usePortraitScreenLayout()
     val navFocus = LocalFocusActiveNavTab.current
     val currentNavFocus = rememberUpdatedState(navFocus)
     val contentReturn = LocalContentFocusReturn.current
@@ -172,6 +173,8 @@ fun SearchScreen(
     var completedRequestKey by remember(source.id) { mutableStateOf<String?>(mem.lastRequestKey) }
     val loadMoreAvailable = completedRequestKey != null && (hasMore || loadingMore || loadMoreError != null)
     val loadMoreIndex = if (loadMoreAvailable) results.size else -1
+    val genreColumns = if (portrait) 2 else 3
+    genreController.columns = genreColumns
     genreController.itemCount = genres.size
     resultController.itemCount = results.size + if (loadMoreAvailable) 1 else 0
     resultController.fullSpanIndex = loadMoreIndex
@@ -680,7 +683,7 @@ fun SearchScreen(
     }
 
     val genreKeyModifier = remember(
-        source.id, currentNavFocus, fieldFocus, genreController, scope,
+        source.id, currentNavFocus, fieldFocus, genreController, scope, genreColumns,
     ) {
         Modifier.directionKeyHandlerWithRepeat { key, repeat ->
             val count = genreController.itemCount
@@ -688,7 +691,7 @@ fun SearchScreen(
             val base = genreController.currentIndex.coerceIn(0, count - 1)
             when (key) {
                 Key.DirectionLeft -> {
-                    if (base % 3 == 0) {
+                    if (base % genreColumns == 0) {
                         if (genreController.focusedIndex == base && repeat == 0) {
                             genreController.cancelNavigation()
                             navFocusHeld = true
@@ -701,12 +704,15 @@ fun SearchScreen(
                 }
 
                 Key.DirectionRight -> {
-                    if (base % 3 != 2 && base + 1 < count) genreController.focus(base + 1, scope)
+                    if (base % genreColumns != genreColumns - 1 && base + 1 < count) genreController.focus(
+                        base + 1,
+                        scope
+                    )
                     true
                 }
 
                 Key.DirectionUp -> {
-                    if (base < 3) {
+                    if (base < genreColumns) {
                         if (genreController.focusedIndex == base && repeat == 0) {
                             genreController.cancelNavigation()
                             val ok = runCatching { fieldFocus.requestFocus() }.getOrDefault(false)
@@ -716,13 +722,13 @@ fun SearchScreen(
                             }
                         }
                     } else {
-                        genreController.focus(base - 3, scope)
+                        genreController.focus(base - genreColumns, scope)
                     }
                     true
                 }
 
                 Key.DirectionDown -> {
-                    if (base + 3 < count) genreController.focus(base + 3, scope)
+                    if (base + genreColumns < count) genreController.focus(base + genreColumns, scope)
                     true
                 }
 
@@ -874,8 +880,8 @@ fun SearchScreen(
     }
 
     KawaBackground {
-        Column(Modifier.fillMaxSize().padding(horizontal = 40.dp)) {
-            Spacer(Modifier.height(22.dp))
+        Column(Modifier.fillMaxSize().padding(horizontal = if (portrait) 16.dp else 40.dp)) {
+            Spacer(Modifier.height(if (portrait) 12.dp else 22.dp))
             Text(
                 text = headerTitle,
                 color = Palette.Text,
@@ -883,7 +889,7 @@ fun SearchScreen(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(if (activeGenre != null) 24.dp else 14.dp))
+            Spacer(Modifier.height(if (portrait) 10.dp else if (activeGenre != null) 24.dp else 14.dp))
 
             if (activeGenre == null) {
                 Row(
@@ -904,7 +910,7 @@ fun SearchScreen(
                         onDirectionKey = onDirectionKey,
                     )
                     if (source.supportsSearchYearFilter) {
-                        Spacer(Modifier.width(12.dp))
+                        Spacer(Modifier.width(if (portrait) 8.dp else 12.dp))
                         YearFilterButton(
                             year = year,
                             onClick = { showYearPicker = true },
@@ -912,11 +918,12 @@ fun SearchScreen(
                             onFocusChanged = yearFocusChanged,
                             modifier = yearKeyModifier,
                             matchField = true,
+                            compact = portrait,
                         )
                     }
                 }
 
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(if (portrait) 10.dp else 16.dp))
             }
             Box(
                 modifier = Modifier
@@ -958,14 +965,14 @@ fun SearchScreen(
                 when {
                     showingGrid -> CompositionLocalProvider(LocalManagedFocusScroll provides true) {
                         LazyVerticalGrid(
-                            columns = GenreColumns,
+                            columns = GridCells.Fixed(genreColumns),
                             state = genreController.state,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .then(rememberGenreEdgeFade(genreController.state)),
                             horizontalArrangement = GenreGridHArrangement,
                             verticalArrangement = GenreGridVArrangement,
-                            contentPadding = GenreGridPadding,
+                            contentPadding = PaddingValues(top = 2.dp, bottom = 32.dp + dockPadding),
                         ) {
                             itemsIndexed(
                                 genres,
@@ -997,6 +1004,7 @@ fun SearchScreen(
                                 Box(genreKeyModifier) {
                                     CategoryTile(
                                         name = genre.name,
+                                        compact = portrait,
                                         onClick = tileClick,
                                         focusRequester = genreController.requester(index),
                                         onFocus = tileFocus,
@@ -1017,8 +1025,12 @@ fun SearchScreen(
                         }
 
                         else -> BoxWithConstraints(Modifier.fillMaxSize()) {
-                            val spacing = 16.dp
-                            val columns = responsiveGridColumns(maxWidth, spacing)
+                            val spacing = if (portrait) 12.dp else 16.dp
+                            val columns = if (portrait) {
+                                responsiveGridColumns(maxWidth, spacing, minColumns = 2)
+                            } else {
+                                responsiveGridColumns(maxWidth, spacing)
+                            }
                             resultController.columns = columns
                             val resultItemKeyModifier = remember(
                                 source.id, activeGenre, currentNavFocus, fieldFocus, resultController, scope,
@@ -1123,7 +1135,7 @@ fun SearchScreen(
                                         start = hPad,
                                         end = hPad,
                                         top = vPad,
-                                        bottom = vPad + 24.dp,
+                                        bottom = vPad + 24.dp + dockPadding,
                                     ),
                                 ) {
                                     itemsIndexed(
@@ -1325,6 +1337,7 @@ private fun YearFilterButton(
     onFocusChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     matchField: Boolean = false,
+    compact: Boolean = false,
 ) {
     val fieldHeight = if (matchField) {
         val lineHeight = with(LocalDensity.current) {
@@ -1343,7 +1356,7 @@ private fun YearFilterButton(
         onFocusChanged = onFocusChanged,
         height = fieldHeight,
         shape = if (matchField) FieldShape else RoundedCornerShape(8.dp),
-        contentPaddingHorizontal = if (matchField) 18.dp else 22.dp,
+        contentPaddingHorizontal = if (compact) 10.dp else if (matchField) 18.dp else 22.dp,
     )
 }
 
@@ -1641,6 +1654,7 @@ private fun rememberGenreEdgeFade(
 @Composable
 private fun CategoryTile(
     name: String,
+    compact: Boolean,
     onClick: () -> Unit,
     focusRequester: FocusRequester?,
     onFocus: (() -> Unit)? = null,
@@ -1654,7 +1668,7 @@ private fun CategoryTile(
     }
     TvClickable(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth().height(84.dp),
+        modifier = Modifier.fillMaxWidth().height(if (compact) 64.dp else 84.dp),
         focusRequester = focusRequester,
         onFocusChanged = focusChanged,
     ) { focused ->
@@ -1674,15 +1688,15 @@ private fun CategoryTile(
                     color = if (focused) Palette.FocusRing else Color.White.copy(alpha = 0.14f),
                     shape = shape,
                 )
-                .padding(horizontal = 18.dp),
+                .padding(horizontal = if (compact) 8.dp else 18.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = name,
                 color = Color.White,
-                style = MaterialTheme.typography.titleLarge,
+                style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
+                maxLines = if (compact) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
             )

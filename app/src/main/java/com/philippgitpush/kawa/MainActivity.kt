@@ -2,6 +2,10 @@ package com.philippgitpush.kawa
 
 import android.content.pm.ApplicationInfo
 import android.os.Bundle
+import android.os.Build
+import android.content.res.Configuration
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.ComponentActivity
@@ -38,6 +42,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val isTv = (resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) ==
+            Configuration.UI_MODE_TYPE_TELEVISION
+        if (!isTv) {
+            enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+                navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isNavigationBarContrastEnforced = false
+            }
+        }
         Net.init(applicationContext)
         val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         if (savedInstanceState == null && debuggable) {
@@ -53,7 +68,7 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             KawaTheme {
-                val exposeSemantics = (getSystemService(ACCESSIBILITY_SERVICE) as? AccessibilityManager)
+                val exposeSemantics = !isTv || (getSystemService(ACCESSIBILITY_SERVICE) as? AccessibilityManager)
                     ?.isTouchExplorationEnabled == true
                 Box(
                     Modifier

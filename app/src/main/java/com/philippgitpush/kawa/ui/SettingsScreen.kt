@@ -1,6 +1,7 @@
 package com.philippgitpush.kawa.ui
 
 import android.content.Context
+import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -64,6 +66,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
@@ -74,6 +77,7 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -128,7 +132,7 @@ private enum class RestoreFocusTarget { CAPTCHA }
 private data class GridCell(val row: Int, val col: Int)
 
 /** Maps each grid item's layout index to its (row, column) cell; [fullWidth] items span a whole row. */
-private fun computeGridCells(total: Int, fullWidth: Set<Int>): Map<Int, GridCell> {
+private fun computeGridCells(total: Int, fullWidth: Set<Int>, columns: Int): Map<Int, GridCell> {
     val out = HashMap<Int, GridCell>()
     var row = 0
     var col = 0
@@ -143,7 +147,7 @@ private fun computeGridCells(total: Int, fullWidth: Set<Int>): Map<Int, GridCell
         } else {
             out[i] = GridCell(row, col)
             col++
-            if (col >= 2) {
+            if (col >= columns) {
                 col = 0
                 row++
             }
@@ -292,6 +296,10 @@ fun SettingsScreen(
     val visibleTabs = remember(advancedUnlocked) {
         SettingsTab.values().filter { it != SettingsTab.ADVANCED || advancedUnlocked }
     }
+    val configuration = LocalConfiguration.current
+    val narrow = (configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) !=
+            Configuration.UI_MODE_TYPE_TELEVISION && configuration.screenWidthDp < 600
+    val columns = if (narrow) 1 else 2
     val context = LocalContext.current
     val debuggable = remember {
         (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
@@ -325,11 +333,11 @@ fun SettingsScreen(
     generalController.itemIndices = remember { listOf(3, 4, 5, 6, 8, 9) }
     sourcesController.itemIndices = sourceItemIndices
     advancedController.itemIndices = remember { listOf(1, 2, 3, 4, 5, 7) }
-    val generalCells = remember {
-        targetCells(generalController, computeGridCells(total = 10, fullWidth = setOf(0, 1, 2, 7)))
+    val generalCells = remember(columns) {
+        targetCells(generalController, computeGridCells(total = 10, fullWidth = setOf(0, 1, 2, 7), columns = columns))
     }
-    val advancedCells = remember {
-        targetCells(advancedController, computeGridCells(total = 8, fullWidth = setOf(0, 6)))
+    val advancedCells = remember(columns) {
+        targetCells(advancedController, computeGridCells(total = 8, fullWidth = setOf(0, 6), columns = columns))
     }
 
     var repoUrl by remember { mutableStateOf("") }
@@ -739,7 +747,8 @@ fun SettingsScreen(
             Column(
                 Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 40.dp)
+                    .then(if (narrow) Modifier.imePadding() else Modifier)
+                    .padding(horizontal = if (narrow) 16.dp else 40.dp)
                     .padding(top = 20.dp, bottom = 20.dp),
             ) {
                 Text(
@@ -749,7 +758,7 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(12.dp))
 
-                Row(Modifier.weight(1f).fillMaxWidth()) {
+                val menu: @Composable () -> Unit = {
                     SettingsMenu(
                         tabs = visibleTabs,
                         activeTab = activeTab,
@@ -764,13 +773,23 @@ fun SettingsScreen(
                                 if (activeTab != tab) activeTab = tab
                             }
                         },
-                        modifier = Modifier.width(190.dp).fillMaxHeight(),
+                        horizontal = narrow,
+                        modifier = if (narrow) Modifier.fillMaxWidth() else Modifier.width(190.dp).fillMaxHeight(),
                     )
-                    Spacer(Modifier.width(20.dp))
+                }
+                if (narrow) {
+                    menu()
+                    Spacer(Modifier.height(8.dp))
+                }
+                Row(Modifier.weight(1f).fillMaxWidth()) {
+                    if (!narrow) {
+                        menu()
+                        Spacer(Modifier.width(20.dp))
+                    }
                     Box(Modifier.weight(1f).fillMaxHeight()) {
                         when (activeTab) {
                             SettingsTab.GENERAL -> LazyVerticalGrid(
-                                columns = GridCells.Fixed(2),
+                                columns = GridCells.Fixed(columns),
                                 state = generalListState,
                                 modifier = Modifier.fillMaxSize(),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -781,67 +800,99 @@ fun SettingsScreen(
                                     SettingsSectionLabel(t("settings.tab.profile"))
                                 }
                                 item(span = { GridItemSpan(maxLineSpan) }) {
-                                    Row(
-                                        modifier = Modifier
+                                    val cardModifier =
+                                        Modifier
                                             .fillMaxWidth()
                                             .padding(bottom = 4.dp)
                                             .clip(SettingsCardShape)
                                             .background(colors.surface)
                                             .border(1.dp, colors.outline, SettingsCardShape)
                                             .directionKeyHandler { key -> handleProfileKey(key) }
-                                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        ProfileAvatar(
-                                            name = profile.name,
-                                            colorIndex = profile.color,
-                                            seed = profile.avatarSeed,
-                                            size = 44.dp
-                                        )
-                                        Spacer(Modifier.width(14.dp))
-                                        Column(Modifier.weight(1f)) {
-                                            Text(
-                                                text = profile.name,
-                                                color = colors.text,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
+                                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                                    val identity: @Composable (Modifier) -> Unit = { modifier ->
+                                        Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+                                            ProfileAvatar(
+                                                name = profile.name,
+                                                colorIndex = profile.color,
+                                                seed = profile.avatarSeed,
+                                                size = 44.dp
                                             )
-                                            Text(
-                                                text = t("settings.active_profile"),
-                                                color = colors.textSecondary,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
+                                            Spacer(Modifier.width(14.dp))
+                                            Column(Modifier.weight(1f)) {
+                                                Text(
+                                                    text = profile.name,
+                                                    color = colors.text,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = t("settings.active_profile"),
+                                                    color = colors.textSecondary,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
                                         }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    }
+                                    val editAction: @Composable () -> Unit = {
+                                        SecondaryButton(
+                                            text = t("common.edit"),
+                                            onClick = { editingProfile = true },
+                                            icon = KawaIcons.Pencil,
+                                            height = if (narrow) 48.dp else 46.dp,
+                                            contentPaddingHorizontal = if (narrow) 10.dp else 22.dp,
+                                            focusRequester = profileRow.requester(0),
+                                            onFocusChanged = { focused ->
+                                                if (focused) {
+                                                    profileRow.onItemFocused(0)
+                                                    lastArea = SettingsArea.PROFILE
+                                                }
+                                            },
+                                        )
+                                    }
+                                    val deleteAction: @Composable () -> Unit = {
+                                        if (profiles.size > 1) {
                                             SecondaryButton(
-                                                text = t("common.edit"),
-                                                onClick = { editingProfile = true },
-                                                icon = KawaIcons.Pencil,
-                                                focusRequester = profileRow.requester(0),
+                                                text = t("profile.delete"),
+                                                onClick = { pendingConfirm = ConfirmAction.DELETE_PROFILE },
+                                                icon = KawaIcons.Trash,
+                                                height = if (narrow) 48.dp else 46.dp,
+                                                contentPaddingHorizontal = if (narrow) 10.dp else 22.dp,
+                                                destructive = true,
+                                                focusRequester = profileRow.requester(1),
                                                 onFocusChanged = { focused ->
                                                     if (focused) {
-                                                        profileRow.onItemFocused(0)
+                                                        profileRow.onItemFocused(1)
                                                         lastArea = SettingsArea.PROFILE
                                                     }
                                                 },
                                             )
-                                            if (profiles.size > 1) {
-                                                SecondaryButton(
-                                                    text = t("profile.delete"),
-                                                    onClick = { pendingConfirm = ConfirmAction.DELETE_PROFILE },
-                                                    icon = KawaIcons.Trash,
-                                                    destructive = true,
-                                                    focusRequester = profileRow.requester(1),
-                                                    onFocusChanged = { focused ->
-                                                        if (focused) {
-                                                            profileRow.onItemFocused(1)
-                                                            lastArea = SettingsArea.PROFILE
-                                                        }
-                                                    },
-                                                )
+                                        }
+                                    }
+                                    if (narrow) {
+                                        Column(
+                                            cardModifier,
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                            horizontalAlignment = Alignment.End,
+                                        ) {
+                                            Row(
+                                                Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                identity(Modifier.weight(1f))
+                                                editAction()
+                                            }
+                                            deleteAction()
+                                        }
+                                    } else {
+                                        Row(cardModifier, verticalAlignment = Alignment.CenterVertically) {
+                                            identity(Modifier.weight(1f))
+                                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                editAction()
+                                                deleteAction()
                                             }
                                         }
                                     }
@@ -950,7 +1001,7 @@ fun SettingsScreen(
                             }
 
                             SettingsTab.SOURCES -> LazyVerticalGrid(
-                                columns = GridCells.Fixed(2),
+                                columns = GridCells.Fixed(columns),
                                 state = sourceListState,
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -963,24 +1014,36 @@ fun SettingsScreen(
                                     SettingsSectionLabel(t("settings.add_repository"))
                                 }
                                 item(span = { GridItemSpan(maxLineSpan) }) {
-                                    TvTextField(
-                                        value = repoUrl,
-                                        keyboardType = KeyboardType.Uri,
-                                        onValueChange = { repoUrl = it },
-                                        placeholder = t("settings.https_github_com_user_repo"),
-                                        modifier = Modifier.fillMaxWidth(),
-                                        focusRequester = sourcesController.requester(0),
-                                        imeAction = ImeAction.Done,
-                                        onImeAction = { submitRepoUrl() },
-                                        textStyle = MaterialTheme.typography.bodyLarge,
-                                        maxLength = 400,
-                                        onFocused = { focused ->
-                                            onRowFocusChanged(sourcesController, 0, focused)
-                                        },
-                                        onDirectionKey = { direction ->
-                                            moveContentFocus(sourcesController, 0, sourceCells, direction)
-                                        },
-                                    )
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TvTextField(
+                                            value = repoUrl,
+                                            keyboardType = KeyboardType.Uri,
+                                            onValueChange = { repoUrl = it },
+                                            placeholder = t("settings.https_github_com_user_repo"),
+                                            modifier = Modifier.fillMaxWidth(),
+                                            focusRequester = sourcesController.requester(0),
+                                            imeAction = ImeAction.Done,
+                                            onImeAction = { submitRepoUrl() },
+                                            textStyle = MaterialTheme.typography.bodyLarge,
+                                            maxLength = 400,
+                                            onFocused = { focused ->
+                                                onRowFocusChanged(sourcesController, 0, focused)
+                                            },
+                                            onDirectionKey = { direction ->
+                                                moveContentFocus(sourcesController, 0, sourceCells, direction)
+                                            },
+                                        )
+                                        if (narrow) {
+                                            SecondaryButton(
+                                                text = t("settings.add_repository"),
+                                                onClick = { submitRepoUrl() },
+                                                enabled = repoUrl.isNotBlank() && !repoBusy,
+                                                loading = addingRepo,
+                                                height = 48.dp,
+                                                fillWidth = true,
+                                            )
+                                        }
+                                    }
                                 }
                                 item(span = { GridItemSpan(maxLineSpan) }) {
                                     SettingsSectionLabel(
@@ -1007,6 +1070,7 @@ fun SettingsScreen(
                                         val removeTarget = refreshTarget + 1
                                         RepoCard(
                                             repo = repo,
+                                            stacked = narrow,
                                             refreshing = refreshingRepoUrl == repo.url,
                                             onRefresh = {
                                                 if (!repoBusy) {
@@ -1102,7 +1166,7 @@ fun SettingsScreen(
                             }
 
                             SettingsTab.ADVANCED -> LazyVerticalGrid(
-                                columns = GridCells.Fixed(2),
+                                columns = GridCells.Fixed(columns),
                                 state = advancedListState,
                                 modifier = Modifier.fillMaxSize(),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1227,24 +1291,26 @@ fun SettingsScreen(
                     }
                 }
 
-                Spacer(Modifier.height(12.dp))
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.Start,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Image(
-                        painter = painterResource(R.drawable.kawa_logo),
-                        contentDescription = "Kawa",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.height(20.dp),
-                    )
-                    Text(
-                        text = t("settings.version", versionName, if (debuggable) "Debug" else "Production"),
-                        color = colors.textMuted,
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                    )
+                if (!narrow || activeTab == SettingsTab.GENERAL) {
+                    Spacer(Modifier.height(12.dp))
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.Start,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Image(
+                            painter = painterResource(R.drawable.kawa_logo),
+                            contentDescription = "Kawa",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.height(20.dp),
+                        )
+                        Text(
+                            text = t("settings.version", versionName, if (debuggable) "Debug" else "Production"),
+                            color = colors.textMuted,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
 
@@ -1366,60 +1432,81 @@ private fun SettingsMenu(
     onSelect: (SettingsTab) -> Unit,
     onTabKey: (SettingsTab, Key) -> Boolean,
     onTabFocusChanged: (SettingsTab, Boolean) -> Unit,
+    horizontal: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        tabs.forEach { tab ->
-            val selected = tab == activeTab
-            TvClickable(
-                onClick = { onSelect(tab) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .directionKeyHandler { key -> onTabKey(tab, key) },
-                focusRequester = tabFocuses[tab],
-                onFocusChanged = { focused -> onTabFocusChanged(tab, focused) },
-            ) { focused ->
-                val colors = KawaTheme.colors
-                val shape = SettingsControlShape
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(shape)
-                        .background(
-                            when {
-                                focused -> colors.surfaceFocused
-                                selected -> colors.accent.copy(alpha = 0.16f)
-                                else -> Color.Transparent
-                            }
-                        )
-                        .then(if (focused) Modifier.border(2.dp, colors.focusRing, shape) else Modifier)
-                        .padding(horizontal = 16.dp, vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = tab.icon,
-                        contentDescription = null,
-                        tint = when {
-                            selected -> colors.accentBright
-                            focused -> colors.text
-                            else -> colors.textSecondary
-                        },
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = tab.label,
-                        color = colors.text,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+    val item: @Composable (SettingsTab, Modifier) -> Unit = { tab, itemModifier ->
+        val selected = tab == activeTab
+        TvClickable(
+            onClick = { onSelect(tab) },
+            modifier = itemModifier
+                .heightIn(min = if (horizontal) 48.dp else 0.dp)
+                .directionKeyHandler { key -> onTabKey(tab, key) },
+            focusRequester = tabFocuses[tab],
+            onFocusChanged = { focused -> onTabFocusChanged(tab, focused) },
+        ) { focused ->
+            val colors = KawaTheme.colors
+            val shape = SettingsControlShape
+            val itemBackground = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(
+                    when {
+                        focused -> colors.surfaceFocused
+                        selected -> colors.accent.copy(alpha = 0.16f)
+                        else -> Color.Transparent
+                    }
+                )
+                .then(if (focused) Modifier.border(2.dp, colors.focusRing, shape) else Modifier)
+                .padding(
+                    horizontal = if (horizontal) 4.dp else 16.dp,
+                    vertical = if (horizontal) 6.dp else 13.dp,
+                )
+            val content: @Composable () -> Unit = {
+                Icon(
+                    imageVector = tab.icon,
+                    contentDescription = null,
+                    tint = when {
+                        selected -> colors.accentBright
+                        focused -> colors.text
+                        else -> colors.textSecondary
+                    },
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = tab.label,
+                    color = colors.text,
+                    style = if (horizontal) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = if (horizontal) 2 else 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = if (horizontal) TextAlign.Center else TextAlign.Start,
+                )
             }
+            if (horizontal) {
+                Column(
+                    modifier = itemBackground.heightIn(min = 36.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+                    content = { content() },
+                )
+            } else {
+                Row(
+                    modifier = itemBackground,
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    content = { content() },
+                )
+            }
+        }
+    }
+    if (horizontal) {
+        Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            tabs.forEach { item(it, Modifier.weight(1f)) }
+        }
+    } else {
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            tabs.forEach { item(it, Modifier.fillMaxWidth()) }
         }
     }
 }

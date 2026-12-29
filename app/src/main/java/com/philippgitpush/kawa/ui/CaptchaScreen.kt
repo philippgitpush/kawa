@@ -39,6 +39,7 @@ import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,8 +50,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,6 +62,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -176,6 +181,7 @@ fun CaptchaScreen(
     currentServer: StreamServer? = null,
     onSelectServer: ((StreamServer) -> Unit)? = null,
 ) {
+    val portrait = isHandheldPortrait()
     val state by session.state.collectAsState()
     val autoFailed by session.autoFailed.collectAsState()
     var browserFailed by remember(session.id) { mutableStateOf(false) }
@@ -350,7 +356,7 @@ fun CaptchaScreen(
         Modifier
             .fillMaxSize()
             .background(Palette.Deep)
-
+            .then(if (portrait) Modifier.safeDrawingPadding() else Modifier)
             .directionKeyHandler { key ->
                 when (key) {
                     Key.DirectionLeft, Key.DirectionRight -> {
@@ -384,14 +390,11 @@ fun CaptchaScreen(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Row(
-            modifier = Modifier.padding(vertical = 18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (showManual) 86.dp else 0.dp),
-        ) {
+        CaptchaContentLayout(portrait = portrait, showManual = showManual) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.width(380.dp),
+                modifier = if (portrait) Modifier.widthIn(max = 380.dp).fillMaxWidth()
+                else Modifier.width(380.dp),
             ) {
                 if (browserFailed && state !is CaptchaState.Success) {
                     Text(
@@ -448,7 +451,7 @@ fun CaptchaScreen(
                     Spacer(Modifier.height(12.dp))
                     Box(
                         Modifier
-                            .size(176.dp)
+                            .size(if (portrait) 112.dp else 176.dp)
                             .clip(RoundedCornerShape(16.dp))
                             .background(Color.White)
                             .padding(10.dp),
@@ -493,6 +496,7 @@ fun CaptchaScreen(
 
                 Spacer(Modifier.height(if (state is CaptchaState.Failed) 10.dp else 14.dp))
                 Row(
+                    modifier = if (portrait) Modifier.horizontalScroll(rememberScrollState()) else Modifier,
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -514,15 +518,18 @@ fun CaptchaScreen(
             }
 
             if (!browserFailed) key(session.id) {
-                val previewScale = 0.68f
+                val previewScale = if (portrait) 1f else 0.68f
                 // Keep the WebView measured and running without reserving space in the status row.
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.layout { measurable, constraints ->
-                        val gap = if (showManual) 0 else 86.dp.roundToPx()
+                        val gap = if (showManual || portrait) 0 else 86.dp.roundToPx()
                         val preview =
                             measurable.measure(constraints.copy(maxWidth = (constraints.maxWidth - gap).coerceAtLeast(0)))
-                        layout(if (showManual) preview.width else 0, preview.height) {
+                        layout(
+                            if (showManual) preview.width else 0,
+                            if (portrait && !showManual) 0 else preview.height,
+                        ) {
                             preview.placeWithLayer(0, 0) { alpha = if (showManual) 1f else 0f }
                         }
                     },
@@ -544,7 +551,10 @@ fun CaptchaScreen(
                                     browser.place(0, 0)
                                 }
                             }
-                            .fillMaxSize()
+                            .then(
+                                if (portrait) Modifier.widthIn(max = 320.dp).fillMaxWidth().height(440.dp)
+                                else Modifier.fillMaxSize()
+                            )
                             .graphicsLayer {
                                 scaleX = previewScale
                                 scaleY = previewScale
@@ -617,11 +627,36 @@ fun CaptchaScreen(
 }
 
 @Composable
+private fun CaptchaContentLayout(
+    portrait: Boolean,
+    showManual: Boolean,
+    content: @Composable () -> Unit,
+) {
+    // Moving the content between layouts keeps the session WebView alive on rotation.
+    val currentContent by rememberUpdatedState(content)
+    val movable = remember { movableContentOf { currentContent() } }
+    if (portrait) {
+        Column(
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(if (showManual) 16.dp else 0.dp),
+        ) { movable() }
+    } else {
+        Row(
+            modifier = Modifier.padding(vertical = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (showManual) 86.dp else 0.dp),
+        ) { movable() }
+    }
+}
+
+@Composable
 private fun CaptchaSourcePicker(
     options: List<StreamServer>,
     onSelect: (StreamServer) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val portrait = isHandheldPortrait()
     val firstFocus = remember { FocusRequester() }
     val backFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { requestFocusNow(firstFocus, attempts = 20) }
@@ -637,7 +672,10 @@ private fun CaptchaSourcePicker(
             ) { panelModifier ->
                 Column(
                     modifier = panelModifier
-                        .width(560.dp)
+                        .then(
+                            if (portrait) Modifier.safeDrawingPadding().padding(16.dp).width(560.dp)
+                            else Modifier.width(560.dp)
+                        )
                         .clip(RoundedCornerShape(16.dp))
                         .background(Palette.Card)
                         .border(1.dp, Palette.HairlineStrong, RoundedCornerShape(16.dp))

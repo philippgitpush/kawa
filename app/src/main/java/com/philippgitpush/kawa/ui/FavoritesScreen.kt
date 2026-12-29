@@ -44,6 +44,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.philippgitpush.kawa.data.MediaKind
 import com.philippgitpush.kawa.data.MediaSummary
@@ -66,6 +67,7 @@ private fun favoriteKey(item: MediaSummary): String = item.sourceId + "|" + item
 
 @Composable
 fun FavoritesScreen(
+    dockPadding: Dp = 0.dp,
     onOpenDetail: (MediaSummary) -> Unit,
     onOpenSourcesSettings: () -> Unit,
 ) {
@@ -85,6 +87,7 @@ fun FavoritesScreen(
         allFavorites.filter { item -> enabledSources.any { it.id == item.sourceId } }
     }
     val scope = rememberCoroutineScope()
+    val portrait = usePortraitScreenLayout()
     val navFocus = LocalFocusActiveNavTab.current
     val contentReturn = LocalContentFocusReturn.current
     val emptyAnchorFocus = remember { FocusRequester() }
@@ -149,15 +152,15 @@ fun FavoritesScreen(
     }
 
     KawaBackground {
-        Column(Modifier.fillMaxSize().padding(horizontal = 40.dp)) {
-            Spacer(Modifier.height(22.dp))
+        Column(Modifier.fillMaxSize().padding(horizontal = if (portrait) 16.dp else 40.dp)) {
+            Spacer(Modifier.height(if (portrait) 12.dp else 22.dp))
             Text(
                 text = t("nav.favorites"),
                 color = Palette.Text,
                 style = MaterialTheme.typography.titleLarge,
                 maxLines = 1,
             )
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(if (portrait) 12.dp else 16.dp))
             if (favorites.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -179,7 +182,7 @@ fun FavoritesScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Column(
-                        modifier = Modifier.widthIn(max = 640.dp).padding(horizontal = 32.dp),
+                        modifier = Modifier.widthIn(max = 640.dp).padding(horizontal = if (portrait) 8.dp else 32.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Box(
@@ -215,8 +218,12 @@ fun FavoritesScreen(
                 }
             } else {
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                    val spacing = 16.dp
-                    val columns = responsiveGridColumns(maxWidth, spacing)
+                    val spacing = if (portrait) 12.dp else 16.dp
+                    val columns = if (portrait) {
+                        responsiveGridColumns(maxWidth, spacing, minColumns = 2)
+                    } else {
+                        responsiveGridColumns(maxWidth, spacing)
+                    }
                     controller.columns = columns
                     val itemKeyModifier = remember(controller, scope, navFocus, columns) {
                         Modifier.directionKeyHandlerWithRepeat { key, repeat ->
@@ -286,7 +293,7 @@ fun FavoritesScreen(
                                 start = hPad,
                                 end = hPad,
                                 top = vPad,
-                                bottom = vPad + 24.dp,
+                                bottom = vPad + 24.dp + dockPadding,
                             ),
                         ) {
                             itemsIndexed(

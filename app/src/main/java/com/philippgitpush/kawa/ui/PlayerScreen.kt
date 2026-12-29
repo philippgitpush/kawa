@@ -14,6 +14,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.border
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -326,6 +328,7 @@ fun PlayerScreen(
     onBackToOverview: () -> Unit,
 ) {
     val context = LocalContext.current
+    val portrait = isHandheldPortrait()
     SkipIntroPrefs.load()
 
     val scope = rememberCoroutineScope()
@@ -1624,6 +1627,7 @@ fun PlayerScreen(
         Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .then(if (portrait) Modifier.safeDrawingPadding() else Modifier)
             .focusRequester(rootFocus)
             .onFocusChanged {
                 val focused = it.isFocused
@@ -1870,6 +1874,8 @@ fun PlayerScreen(
                         ui = ui,
                         clock = clock,
                         actions = actions,
+                        portrait = portrait,
+
                         onHideControls = ::hideControls,
                         onTogglePlay = onTogglePlay,
                         onSeekBack = onSeekBack,
@@ -1985,7 +1991,9 @@ fun PlayerScreen(
                         startSection = menuSection,
                         delaySeconds = subtitleDelay,
                         onDelayChange = { subtitleDelay = it.coerceIn(-300, 300) },
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 24.dp),
+                        modifier = if (portrait) {
+                            Modifier.align(Alignment.BottomCenter).padding(horizontal = 12.dp, vertical = 12.dp)
+                        } else Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 24.dp),
                     )
                 }
             }
@@ -2309,6 +2317,8 @@ private fun PlayerControls(
     ui: PlaybackUiState,
     clock: PlaybackClock,
     actions: List<PlayerAction>,
+    portrait: Boolean,
+
     onHideControls: () -> Unit,
     onTogglePlay: () -> Unit,
     onSeekBack: () -> Unit,
@@ -2354,14 +2364,15 @@ private fun PlayerControls(
             .onFocusChanged { onControlFocusChanged(it.hasFocus) }
             .background(PlayerControlsScrim),
     ) {
-        // Top: title and episode line only; remote back handles leaving.
+
         Column(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .fillMaxWidth()
-                .padding(horizontal = 44.dp)
-                .padding(top = 30.dp),
+                .padding(horizontal = if (portrait) 16.dp else 44.dp)
+                .padding(top = if (portrait) 12.dp else 30.dp),
         ) {
+
             Text(
                 text = title,
                 color = Palette.Text,
@@ -2414,7 +2425,7 @@ private fun PlayerControls(
                         enabled = prevEpisodeEnabled,
                     )
                 }
-                Spacer(Modifier.width(26.dp))
+                Spacer(Modifier.width(if (portrait) 8.dp else 26.dp))
             }
             Box(
                 Modifier.directionKeyHandler { key ->
@@ -2450,7 +2461,7 @@ private fun PlayerControls(
                 )
             }
             if (showEpisodeNav) {
-                Spacer(Modifier.width(26.dp))
+                Spacer(Modifier.width(if (portrait) 8.dp else 26.dp))
                 Box(
                     Modifier.directionKeyHandler { key ->
                         when (key) {
@@ -2494,7 +2505,7 @@ private fun PlayerControls(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 44.dp),
+                        .padding(horizontal = if (portrait) 16.dp else 44.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -2562,6 +2573,7 @@ private fun PlayerControls(
             }
             PlayerScrubber(
                 clock = clock,
+                horizontalPadding = if (portrait) 16.dp else 44.dp,
                 skipSegments = skipSegments,
                 onSeekBack = onSeekBack,
                 onSeekForward = onSeekForward,
@@ -2575,7 +2587,9 @@ private fun PlayerControls(
             )
             Spacer(Modifier.height(16.dp))
             Row(
-                modifier = Modifier.padding(horizontal = 64.dp),
+                modifier = if (portrait) {
+                    Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp)
+                } else Modifier.padding(horizontal = 64.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 actions.forEachIndexed { index, action ->
@@ -2626,6 +2640,7 @@ private fun PlayerControls(
 @Composable
 private fun PlayerScrubber(
     clock: PlaybackClock,
+    horizontalPadding: Dp,
     skipSegments: List<SkipSegment>,
     onSeekBack: () -> Unit,
     onSeekForward: () -> Unit,
@@ -2653,7 +2668,7 @@ private fun PlayerScrubber(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 44.dp)
+            .padding(horizontal = horizontalPadding)
             .focusRequester(scrubberFocus)
             .onFocusChanged {
                 val focused = it.isFocused

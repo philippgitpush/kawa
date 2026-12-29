@@ -2,6 +2,8 @@ package com.philippgitpush.kawa.ui
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 
 import androidx.compose.animation.AnimatedVisibility
@@ -16,7 +18,11 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -28,10 +34,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.items
@@ -71,6 +79,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -162,6 +171,15 @@ private val EpisodeThumbShape = RoundedCornerShape(8.dp)
 private val ProviderShape = RoundedCornerShape(5.dp)
 private val MenuShape = RoundedCornerShape(8.dp)
 private val DialogShape = RoundedCornerShape(16.dp)
+
+@Composable
+internal fun isHandheldPortrait(): Boolean {
+    val configuration = LocalConfiguration.current
+    val packageManager = LocalContext.current.packageManager
+    val hasLeanback = remember(packageManager) { packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) }
+    val isTv = (configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION
+    return !isTv && !hasLeanback && configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+}
 
 @Composable
 fun DetailScreen(
@@ -531,14 +549,19 @@ fun DetailScreen(
         }
     }
 
-    val episodeKeyModifier = remember(episodeController, seasonController, scope) {
+    val portrait = isHandheldPortrait()
+    val episodeKeyModifier = remember(episodeController, seasonController, scope, portrait) {
         Modifier.directionKeyHandlerWithRepeat { key, repeat ->
             val count = episodeController.itemCount
             if (count <= 0) return@directionKeyHandlerWithRepeat true
             val base = episodeController.currentIndex.coerceIn(0, count - 1)
             when (key) {
                 Key.DirectionUp -> {
-                    if (base > 0) episodeController.focus(base - 1, scope)
+                    if (base > 0) {
+                        episodeController.focus(base - 1, scope)
+                    } else if (portrait && repeat == 0 && details?.seasons?.isNotEmpty() == true) {
+                        focusSeasonsFromEpisodes()
+                    }
                     true
                 }
 
@@ -548,7 +571,7 @@ fun DetailScreen(
                 }
 
                 Key.DirectionLeft -> {
-                    if (details?.seasons?.isNotEmpty() == true) {
+                    if (!portrait && details?.seasons?.isNotEmpty() == true) {
                         if (repeat == 0) focusSeasonsFromEpisodes()
                         true
                     } else {
@@ -905,7 +928,8 @@ fun DetailScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Palette.Bg)) {
+    val portraitInsets = if (portrait) Modifier.safeDrawingPadding() else Modifier
+    Box(Modifier.fillMaxSize().background(Palette.Bg).then(portraitInsets)) {
         val banner = details?.summary?.banner ?: item.banner
         val backdrop = banner ?: details?.summary?.poster ?: item.poster
         DetailBackdrop(backdrop)
@@ -947,7 +971,7 @@ fun DetailScreen(
                         label = "overviewButtonsAlpha",
                     )
                     val focusInfoFromButtons: (Key) -> Boolean = { key ->
-                        if (key == Key.DirectionUp) {
+                        if (!portrait && key == Key.DirectionUp) {
                             scope.launch {
                                 withFrameNanos { }
                                 requestFocusNow(infoFocus, attempts = 24)
@@ -958,15 +982,17 @@ fun DetailScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 40.dp),
-                        verticalArrangement = Arrangement.Center,
+                            .then(if (portrait) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                            .padding(horizontal = if (portrait) 16.dp else 40.dp)
+                            .padding(vertical = if (portrait) 16.dp else 0.dp),
+                        verticalArrangement = if (portrait) Arrangement.Top else Arrangement.Center,
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .onFocusChanged { infoFocused = it.isFocused }
                                 .focusRequester(infoFocus)
-                                .focusable()
+                                .focusable(enabled = !portrait)
                                 .directionKeyHandler { key ->
                                     when (key) {
                                         Key.DirectionDown -> {
@@ -995,11 +1021,13 @@ fun DetailScreen(
                                 item = item,
                                 posterModel = posterModel,
                                 expanded = infoFocused,
+                                portrait = portrait,
                             )
                         }
                         Spacer(Modifier.height(24.dp))
                         Row(
-                            modifier = Modifier.graphicsLayer { alpha = buttonsAlpha.value },
+                            modifier = Modifier.graphicsLayer { alpha = if (portrait) 1f else buttonsAlpha.value }
+                                .then(if (portrait) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -1059,7 +1087,7 @@ fun DetailScreen(
                         }
                     }
                 } else {
-                    Column(Modifier.fillMaxSize().padding(horizontal = 40.dp)) {
+                    Column(Modifier.fillMaxSize().padding(horizontal = if (portrait) 12.dp else 40.dp)) {
                         Spacer(Modifier.height(16.dp))
                         Text(
                             text = d.summary.title.ifBlank { item.title },
@@ -1070,33 +1098,41 @@ fun DetailScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Spacer(Modifier.height(14.dp))
+                        val seasons: @Composable (Modifier) -> Unit = { railModifier ->
+                            SeasonRail(
+                                seasons = d.seasons,
+                                portrait = portrait,
+                                selectedId = selectedSeasonId,
+                                listState = seasonListState,
+                                controller = seasonController,
+                                onItemFocused = { seasonId ->
+                                    focusOnSeasonRail = true
+                                    memory.focusedSeasonId = seasonId
+                                },
+                                onFocusRight = { focusEpisodeListFromSeasons() },
+                                onSelect = { season ->
+                                    if (selectedSeasonId != season.id) {
+                                        selectedSeasonId = season.id
+                                        episodes = emptyList()
+                                        episodesSeasonId = null
+                                        episodesError = null
+                                        episodesLoading = true
+                                        restoreEpisodeFocus = false
+                                        focusEpisodeId = null
+                                        // The season row stays focused: no focus is left on a disposed episode row.
+                                    }
+                                    seasonResetPending = true
+                                },
+                                modifier = railModifier,
+                            )
+                        }
+                        if (portrait && d.seasons.isNotEmpty()) {
+                            seasons(Modifier.fillMaxWidth())
+                            Spacer(Modifier.height(10.dp))
+                        }
                         Row(Modifier.fillMaxWidth().weight(1f)) {
-                            if (d.seasons.isNotEmpty()) {
-                                SeasonRail(
-                                    seasons = d.seasons,
-                                    selectedId = selectedSeasonId,
-                                    listState = seasonListState,
-                                    controller = seasonController,
-                                    onItemFocused = { seasonId ->
-                                        focusOnSeasonRail = true
-                                        memory.focusedSeasonId = seasonId
-                                    },
-                                    onFocusRight = { focusEpisodeListFromSeasons() },
-                                    onSelect = { season ->
-                                        if (selectedSeasonId != season.id) {
-                                            selectedSeasonId = season.id
-                                            episodes = emptyList()
-                                            episodesSeasonId = null
-                                            episodesError = null
-                                            episodesLoading = true
-                                            restoreEpisodeFocus = false
-                                            focusEpisodeId = null
-                                            // The season row stays focused: no focus is left on a disposed episode row.
-                                        }
-                                        seasonResetPending = true
-                                    },
-                                    modifier = Modifier.width(DetailRailWidth).fillMaxHeight(),
-                                )
+                            if (!portrait && d.seasons.isNotEmpty()) {
+                                seasons(Modifier.width(DetailRailWidth).fillMaxHeight())
                                 Spacer(Modifier.width(DetailRailGap))
                             }
                             Box(Modifier.weight(1f).fillMaxHeight()) {
@@ -1182,6 +1218,7 @@ fun DetailScreen(
                                                         )
                                                     }
                                                     EpisodeRow(
+                                                        portrait = portrait,
                                                         episode = ep,
                                                         showNumber = (currentSeasonNumber ?: 1) > 0,
                                                         progress = progress,
@@ -1397,6 +1434,7 @@ private fun DetailHero(
     item: MediaSummary,
     posterModel: String?,
     expanded: Boolean,
+    portrait: Boolean,
 ) {
     val d = details
     val seasonCount = remember(d.seasons) {
@@ -1435,7 +1473,7 @@ private fun DetailHero(
 
     Column(Modifier.fillMaxWidth()) {
         AnimatedVisibility(
-            visible = !expanded,
+            visible = portrait || !expanded,
             enter = fadeIn(tween(180)) + expandVertically(
                 animationSpec = tween(260, easing = FastOutSlowInEasing),
                 expandFrom = Alignment.Top,
@@ -1486,6 +1524,7 @@ private fun DetailHero(
         if (metaParts.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
             Row(
+                modifier = if (portrait) Modifier.horizontalScroll(rememberScrollState()) else Modifier,
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1513,7 +1552,7 @@ private fun DetailHero(
         }
         if (d.genres.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
-            if (expanded) {
+            if (portrait || expanded) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1538,7 +1577,7 @@ private fun DetailHero(
                 text = d.overview,
                 color = Palette.Secondary,
                 style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp),
-                maxLines = if (expanded) 12 else 3,
+                maxLines = if (portrait) Int.MAX_VALUE else if (expanded) 12 else 3,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1546,7 +1585,7 @@ private fun DetailHero(
             )
         }
         AnimatedVisibility(
-            visible = expanded,
+            visible = portrait || expanded,
             enter = fadeIn(tween(200)) + expandVertically(
                 animationSpec = tween(240, easing = FastOutSlowInEasing),
                 expandFrom = Alignment.Top,
@@ -1681,6 +1720,7 @@ private fun InfoChip(text: String) {
 @Composable
 private fun SeasonRail(
     seasons: List<com.philippgitpush.kawa.data.SeasonRef>,
+    portrait: Boolean,
     selectedId: String?,
     listState: LazyListState,
     controller: RowFocusController,
@@ -1696,12 +1736,19 @@ private fun SeasonRail(
             controller.focusVisible(index.coerceIn(0, seasons.lastIndex))
         }
     }
-    val keyModifier = remember(controller, scope, onFocusUpFromFirst, onFocusRight) {
+    val keyModifier = remember(controller, scope, portrait, onFocusUpFromFirst, onFocusRight) {
         Modifier.directionKeyHandlerWithRepeat { key, repeat ->
             val count = controller.itemCount
             if (count <= 0) return@directionKeyHandlerWithRepeat true
             val base = controller.currentIndex.coerceIn(0, count - 1)
-            when (key) {
+            val railKey = if (portrait) when (key) {
+                Key.DirectionLeft -> Key.DirectionUp
+                Key.DirectionRight -> Key.DirectionDown
+                Key.DirectionUp -> Key.DirectionLeft
+                Key.DirectionDown -> Key.DirectionRight
+                else -> key
+            } else key
+            when (railKey) {
                 Key.DirectionUp -> {
                     if (base > 0) {
                         controller.focus(base - 1, scope)
@@ -1735,69 +1782,82 @@ private fun SeasonRail(
             }
         }
     }
-    CompositionLocalProvider(LocalManagedFocusScroll provides true) {
-        LazyColumn(
-            state = listState,
-            modifier = modifier
-                .then(keyModifier)
-                .then(rememberSoftEdgeFade(listState, top = 22.dp, bottom = 36.dp)),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            contentPadding = PaddingValues(bottom = 32.dp),
-        ) {
-            itemsIndexed(
-                seasons,
-                key = { _, season -> season.id },
-                contentType = { _, _ -> "season" }) { index, season ->
-                val selected = season.id == selectedId
-                TvClickable(
-                    onClick = { onSelect(season) },
-                    modifier = Modifier.fillMaxWidth(),
-                    focusRequester = controller.requester(index),
-                    onFocusChanged = { focused ->
-                        if (focused) {
-                            controller.onItemFocused(index)
-                            onItemFocused(season.id)
-                        }
-                    },
-                ) { focused ->
-                    val shape = SeasonShape
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(shape)
-                            .background(
-                                when {
-                                    focused -> Palette.RaisedHigh
-                                    selected -> Palette.Raised
-                                    else -> Color.Transparent
-                                }
-                            )
-                            .then(
-                                if (focused) Modifier.border(2.dp, Palette.FocusRing, shape)
-                                else if (selected) Modifier.border(
-                                    1.dp,
-                                    Palette.Accent.copy(alpha = 0.6f),
-                                    shape
-                                ) else Modifier
-                            )
-                            .padding(horizontal = 18.dp, vertical = 13.dp),
-                    ) {
-                        Text(
-                            text = localizeSeasonLabel(season.label),
-                            color = if (selected || focused) Palette.Text else Palette.Secondary,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+    val seasonItems: LazyListScope.() -> Unit = {
+        val itemModifier = if (portrait) Modifier else Modifier.fillMaxWidth()
+        itemsIndexed(
+            seasons,
+            key = { _, season -> season.id },
+            contentType = { _, _ -> "season" }) { index, season ->
+            val selected = season.id == selectedId
+            TvClickable(
+                onClick = { onSelect(season) },
+                modifier = itemModifier,
+                focusRequester = controller.requester(index),
+                onFocusChanged = { focused ->
+                    if (focused) {
+                        controller.onItemFocused(index)
+                        onItemFocused(season.id)
                     }
+                },
+            ) { focused ->
+                val shape = SeasonShape
+                Box(
+                    modifier = Modifier
+                        .then(itemModifier)
+                        .clip(shape)
+                        .background(
+                            when {
+                                focused -> Palette.RaisedHigh
+                                selected -> Palette.Raised
+                                else -> Color.Transparent
+                            }
+                        )
+                        .then(
+                            if (focused) Modifier.border(2.dp, Palette.FocusRing, shape)
+                            else if (selected) Modifier.border(
+                                1.dp,
+                                Palette.Accent.copy(alpha = 0.6f),
+                                shape
+                            ) else Modifier
+                        )
+                        .padding(horizontal = if (portrait) 8.dp else 18.dp, vertical = 13.dp),
+                ) {
+                    Text(
+                        text = localizeSeasonLabel(season.label),
+                        color = if (selected || focused) Palette.Text else Palette.Secondary,
+                        style = if (portrait) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium,
+                        maxLines = if (portrait) 2 else 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
+        }
+    }
+    CompositionLocalProvider(LocalManagedFocusScroll provides true) {
+        if (portrait) {
+            LazyRow(
+                state = listState,
+                modifier = modifier.then(keyModifier),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                content = seasonItems,
+            )
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = modifier
+                    .then(keyModifier)
+                    .then(rememberSoftEdgeFade(listState, top = 22.dp, bottom = 36.dp)),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(bottom = 32.dp),
+                content = seasonItems,
+            )
         }
     }
 }
 
 @Composable
 private fun EpisodeRow(
+    portrait: Boolean,
     episode: EpisodeItem,
     showNumber: Boolean,
     progress: ProgressEntry?,
@@ -1865,8 +1925,10 @@ private fun EpisodeRow(
             val thumbShape = EpisodeThumbShape
             Box(
                 Modifier
-                    .width(198.dp)
-                    .height(112.dp)
+                    .then(
+                        if (portrait) Modifier.fillMaxWidth(0.32f).aspectRatio(16f / 9f)
+                        else Modifier.width(198.dp).height(112.dp)
+                    )
                     .clip(thumbShape)
                     .background(Palette.Card)
                     .border(
@@ -1929,7 +1991,7 @@ private fun EpisodeRow(
                     }
                 }
             }
-            Spacer(Modifier.width(22.dp))
+            Spacer(Modifier.width(if (portrait) 8.dp else 22.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     text = titleText,
