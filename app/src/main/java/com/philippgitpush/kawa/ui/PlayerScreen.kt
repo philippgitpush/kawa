@@ -754,8 +754,11 @@ fun PlayerScreen(
         val curSid = currentSeasonId
             ?: seasons.firstOrNull { it.number == currentSeasonNumber }?.id
             ?: return null
-        val curSeasonNumber = currentSeasonNumber
-            ?: seasons.firstOrNull { it.id == curSid }?.number
+        val currentSeason = seasons.firstOrNull { it.id == curSid }
+        val curSeasonNumber = currentSeasonNumber ?: currentSeason?.number
+        if (direction > 0 && (curSeasonNumber == 0 || source.isExtrasSeason(curSid, currentSeason?.label))) {
+            return null
+        }
         val curEpisodes = loadEpisodesFor(curSid)
         val currentIdx = curEpisodes.indexOfFirst { it.id == ep.id }.let { idx ->
             if (idx >= 0) idx else curEpisodes.indexOfFirst { it.number == ep.number }
@@ -780,10 +783,12 @@ fun PlayerScreen(
         var i = seasonIdx + direction
         while (i in seasons.indices) {
             val season = seasons[i]
-            val eps = loadEpisodesFor(season.id)
-            if (eps.isNotEmpty()) {
-                val target = if (direction > 0) eps.first() else eps.last()
-                return EpisodeTarget(target, season.id, season.number)
+            if (season.number != 0 && !source.isExtrasSeason(season.id, season.label)) {
+                val eps = loadEpisodesFor(season.id)
+                if (eps.isNotEmpty()) {
+                    val target = if (direction > 0) eps.first() else eps.last()
+                    return EpisodeTarget(target, season.id, season.number)
+                }
             }
             i += direction
         }

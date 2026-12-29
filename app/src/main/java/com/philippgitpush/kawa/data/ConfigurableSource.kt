@@ -1175,6 +1175,14 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         return out.distinctBy { it.id }.sortedBy { it.number }
     }
 
+    override fun isExtrasSeason(seasonId: String, label: String?): Boolean {
+        val config = def.details
+        val path = seasonId.substringBefore('?').substringBefore('#').trimEnd('/')
+        return (label != null && config.extrasLabelRegex?.containsMatchIn(label) == true) ||
+            config.extrasPathRegex?.containsMatchIn(path) == true ||
+            config.seasons?.movieSuffix?.takeIf { it.isNotBlank() }?.let { path.endsWith(it, ignoreCase = true) } == true
+    }
+
     override suspend fun details(item: MediaSummary): MediaDetails = withContext(Work.parseDispatcher) {
         val cfg = def.details
         val page = fetchRequest(cfg.request, baseVars(media = item))

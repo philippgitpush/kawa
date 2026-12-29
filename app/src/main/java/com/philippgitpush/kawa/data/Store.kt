@@ -793,7 +793,12 @@ object Store {
 
     private fun isContinueEntry(entry: ProgressEntry): Boolean {
         if (entry.watched) return false
-        if (entry.positionMs == 0L && entry.durationMs == 0L) return true
+        if (entry.positionMs == 0L && entry.durationMs == 0L) {
+            if (entry.kind == MediaKind.MOVIE || entry.episode == null) return true
+            val episodePath = entry.episodeId.orEmpty().substringBefore('?').substringBefore('#').trimEnd('/')
+            val seasonPath = episodePath.substringBeforeLast('/', "")
+            return entry.season != 0 && Sources.byId(entry.sourceId)?.isExtrasSeason(seasonPath) != true
+        }
         if (entry.positionMs <= 4_000L) return false
         return entry.durationMs <= 0 || entry.durationMs - entry.positionMs > WATCHED_REMAINING_MS
     }

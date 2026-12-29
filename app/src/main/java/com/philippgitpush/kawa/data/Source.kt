@@ -20,6 +20,7 @@ interface Source {
     suspend fun genres(): List<GenreRef>
     suspend fun genre(id: String, page: Int = 1, year: Int? = null): MediaPage
     suspend fun details(item: MediaSummary): MediaDetails
+    fun isExtrasSeason(seasonId: String, label: String? = null): Boolean = false
     suspend fun episodes(seasonId: String): List<EpisodeItem>
     suspend fun servers(media: MediaSummary, episodeId: String?): List<StreamServer>
     suspend fun resolveServer(media: MediaSummary, server: StreamServer): ResolvedStream

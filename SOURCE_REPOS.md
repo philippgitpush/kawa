@@ -177,6 +177,8 @@ Here is a starting point. Replace the URLs and selectors with the ones from your
 }
 ```
 
+`details.seasons` accepts optional `extrasLabelRegex` and `extrasPathRegex` rules for both HTML and JSON seasons. The former matches a season label; the latter matches its ID without a query string, fragment, or trailing slash. Matching seasons stay selectable but are skipped for automatic progression. Use `(?i)` for case-insensitive patterns.
+
 HTML episode rows support optional metadata under `episodes`:
 
 - `labels`: a value spec (use `"all": true` for multiple labels). The returned text appears below the episode title.
