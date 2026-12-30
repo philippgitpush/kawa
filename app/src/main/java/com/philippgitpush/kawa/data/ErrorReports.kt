@@ -176,6 +176,10 @@ object ErrorReports {
             lines.add("Device: ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
         }
         runCatching {
+            val profile = Store.activeProfile().name.take(120)
+            if (profile.isNotBlank()) lines.add("Profile: `$profile`")
+        }
+        runCatching {
             val dns = runCatching { DnsSettings.selected().id }.getOrDefault("system")
             val lang = runCatching { I18n.effectiveLanguage }.getOrDefault("?")
             lines.add("Settings: dns=`$dns` · lang=`$lang`")
