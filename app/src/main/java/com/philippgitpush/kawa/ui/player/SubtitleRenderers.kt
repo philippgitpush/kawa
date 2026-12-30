@@ -7,6 +7,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.text.TextOutput
+import androidx.media3.exoplayer.text.TextRenderer
 
 @OptIn(UnstableApi::class)
 internal class SubtitleRenderers(context: Context) : DefaultRenderersFactory(context) {
@@ -25,6 +26,9 @@ internal class SubtitleRenderers(context: Context) : DefaultRenderersFactory(con
         super.buildTextRenderers(context, output, outputLooper, extensionRendererMode, out)
         for (index in firstTextIndex until out.size) {
             val renderer = out[index]
+            if (renderer is TextRenderer) {
+                renderer.experimentalSetLegacyDecodingEnabled(true)
+            }
             out[index] = object : Renderer by renderer {
                 override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
                     renderer.render(positionUs - delaySeconds * 1_000_000L, elapsedRealtimeUs)

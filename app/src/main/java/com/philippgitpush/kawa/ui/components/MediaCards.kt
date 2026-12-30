@@ -1,6 +1,9 @@
 package com.philippgitpush.kawa.ui
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.os.Build
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -10,9 +13,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -38,12 +43,15 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -51,6 +59,8 @@ import coil3.BitmapImage
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.request.allowHardware
+import coil3.size.Scale
 import com.philippgitpush.kawa.data.I18n
 import com.philippgitpush.kawa.data.MediaSummary
 import com.philippgitpush.kawa.data.ProgressEntry
@@ -66,7 +76,10 @@ private object CardImageLoader {
         cached ?: SingletonImageLoader.get(context).also { cached = it }
 }
 
-/** Lightweight image loader for cards: skips Coil's painter/constraint state machine. */
+internal fun isLandscapeThumbnail(width: Int, height: Int): Boolean =
+    height > 0 && width > height * 1.1f
+
+/** Render a landscape artwork fitted over a blurred backdrop of itself. */
 @Composable
 private fun CardImage(
     model: Any?,
@@ -74,13 +87,18 @@ private fun CardImage(
     widthPx: Int,
     heightPx: Int,
     modifier: Modifier = Modifier,
+    fitWithBackdrop: Boolean = false,
 ) {
     val context = LocalContext.current
-    var bitmap by remember(model) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(model) {
+    var bitmap by remember(model, fitWithBackdrop) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(model, widthPx, heightPx, fitWithBackdrop) {
         val data = model ?: return@LaunchedEffect
         val request = ImageRequest.Builder(context)
             .data(data)
+            .scale(Scale.FIT)
+            .apply {
+                if (fitWithBackdrop && Build.VERSION.SDK_INT < 31) allowHardware(false)
+            }
             .size(widthPx.coerceAtLeast(1), heightPx.coerceAtLeast(1))
             .build()
         val result = runCatching { CardImageLoader.get(context).execute(request) }.getOrNull()
@@ -89,10 +107,30 @@ private fun CardImage(
     }
     val image = bitmap
     if (image != null) {
+        val imageLandscape = isLandscapeThumbnail(image.width, image.height)
+        val cardLandscape = widthPx > heightPx
+        val useBackdrop = fitWithBackdrop || imageLandscape != cardLandscape
+        if (useBackdrop) {
+            val nativeBlur = Build.VERSION.SDK_INT >= 31
+            val backdrop = if (nativeBlur) image else remember(image) {
+                val source = image.asAndroidBitmap().let { bmp ->
+                    bmp.copy(Bitmap.Config.ARGB_8888, false) ?: bmp
+                }
+                val width = (image.width * 10 / image.height).coerceAtLeast(1)
+                Bitmap.createScaledBitmap(source, width, 10, true).asImageBitmap()
+            }
+            Image(
+                bitmap = backdrop,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alpha = 0.65f,
+                modifier = if (nativeBlur) modifier.blur(16.dp) else modifier,
+            )
+        }
         Image(
             bitmap = image,
             contentDescription = contentDescription,
-            contentScale = ContentScale.Crop,
+            contentScale = if (useBackdrop) ContentScale.Fit else ContentScale.Crop,
             modifier = modifier,
         )
     }
@@ -103,8 +141,6 @@ private const val CardFocusInsetDp = 4f
 
 private val CardShape = RoundedCornerShape(CardCornerRadiusDp.dp)
 
-// Concentric corners: inner radius = outer radius - inset, so the gap between the focus
-// ring and the artwork stays visually even around the curve instead of ballooning at corners.
 private val CardInnerShape = RoundedCornerShape((CardCornerRadiusDp - CardFocusInsetDp).dp)
 
 internal val CoverPlaceholderBrush = Brush.linearGradient(listOf(KawaDarkColors.surfaceRaised, KawaDarkColors.surface))
@@ -168,6 +204,58 @@ internal fun FavoriteHeartBadge(
 }
 
 @Composable
+internal fun PosterTile(
+    item: MediaSummary,
+    cardWidth: Dp,
+    cardHeight: Dp,
+    focusRequester: FocusRequester,
+    itemClick: () -> Unit,
+    itemLongClick: () -> Unit,
+    itemFocus: (Boolean) -> Unit,
+    titleModifier: Modifier = Modifier.fillMaxWidth(),
+    marquee: Modifier = Modifier,
+    showSourceBadge: Boolean = false,
+    showFavoriteBadge: Boolean = true,
+    fitWithBackdrop: Boolean = false,
+) {
+    val focusedState = remember { mutableStateOf(false) }
+    val titleShift = animateDpAsState(
+        targetValue = if (focusedState.value) cardHeight * 0.025f else 0.dp,
+        animationSpec = tween(140),
+        label = "posterTitleShift",
+    )
+    Column(Modifier.width(cardWidth)) {
+        PosterCard(
+            item = item,
+            onClick = itemClick,
+            focusRequester = focusRequester,
+            onFocus = { isFocused ->
+                focusedState.value = isFocused
+                itemFocus(isFocused)
+            },
+            onLongClick = itemLongClick,
+            width = cardWidth,
+            height = cardHeight,
+            showSourceBadge = showSourceBadge,
+            showFavoriteBadge = showFavoriteBadge,
+            fitWithBackdrop = fitWithBackdrop,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = item.title,
+            color = Palette.Secondary,
+            style = MaterialTheme.typography.bodySmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = titleModifier
+                .padding(horizontal = 2.dp)
+                .offset { IntOffset(0, titleShift.value.roundToPx()) }
+                .then(marquee),
+        )
+    }
+}
+
+@Composable
 fun PosterCard(
     item: MediaSummary,
     onClick: () -> Unit,
@@ -180,6 +268,7 @@ fun PosterCard(
     height: Dp? = null,
     showSourceBadge: Boolean = false,
     showFavoriteBadge: Boolean = true,
+    fitWithBackdrop: Boolean = false,
 ) {
     val cardWidth = width ?: 148.dp
     val cardHeight = height ?: 222.dp
@@ -222,6 +311,7 @@ fun PosterCard(
                         contentDescription = item.title,
                         widthPx = widthPx,
                         heightPx = heightPx,
+                        fitWithBackdrop = fitWithBackdrop,
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {

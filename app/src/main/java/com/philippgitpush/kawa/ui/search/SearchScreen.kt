@@ -367,6 +367,21 @@ fun SearchScreen(
         // Keep pagination paired with results until a replacement request completes.
         completedRequestKey = null
         val cacheKey = source.id + "|" + requestKey
+        fun showFirstPage(page: MediaPage) {
+            resultController.cancelNavigation()
+            mem.focusKey = null
+            resultController.itemCount = page.items.size
+            resultController.onItemFocused(0)
+            resultController.state.requestScrollToItem(0)
+            results = page.items
+            currentPage = page.page.coerceAtLeast(1)
+            hasMore = page.hasMore
+            loading = false
+            hasSearched = true
+            mem.lastRequestKey = requestKey
+            completedRequestKey = requestKey
+        }
+
         fun memoryHit(): MediaPage? {
             val entry = UiCache.searchResults[cacheKey] ?: return null
             if (System.currentTimeMillis() - entry.first > SEARCH_CACHE_TTL_MS) {
@@ -378,13 +393,7 @@ fun SearchScreen(
         if (q.length >= 2) {
             val cached = memoryHit()
             if (cached != null) {
-                results = cached.items
-                currentPage = cached.page.coerceAtLeast(1)
-                hasMore = cached.hasMore
-                loading = false
-                hasSearched = true
-                mem.lastRequestKey = requestKey
-                completedRequestKey = requestKey
+                showFirstPage(cached)
                 return@LaunchedEffect
             }
             delay(420)
@@ -413,23 +422,11 @@ fun SearchScreen(
                 if (UiCache.searchResults.size > 60) UiCache.searchResults.clear()
                 UiCache.searchResults[cacheKey] = System.currentTimeMillis() to pageResult
             }
-            results = pageResult.items
-            currentPage = pageResult.page.coerceAtLeast(1)
-            hasMore = pageResult.hasMore
-            loading = false
-            hasSearched = true
-            mem.lastRequestKey = requestKey
-            completedRequestKey = requestKey
+            showFirstPage(pageResult)
         } else if (activeGenre != null) {
             val cached = memoryHit()
             if (cached != null) {
-                results = cached.items
-                currentPage = cached.page.coerceAtLeast(1)
-                hasMore = cached.hasMore
-                loading = false
-                hasSearched = true
-                mem.lastRequestKey = requestKey
-                completedRequestKey = requestKey
+                showFirstPage(cached)
                 return@LaunchedEffect
             }
             loading = true
@@ -458,13 +455,7 @@ fun SearchScreen(
                 if (UiCache.searchResults.size > 60) UiCache.searchResults.clear()
                 UiCache.searchResults[cacheKey] = System.currentTimeMillis() to pageResult
             }
-            results = pageResult.items
-            currentPage = pageResult.page.coerceAtLeast(1)
-            hasMore = pageResult.hasMore
-            loading = false
-            hasSearched = true
-            mem.lastRequestKey = requestKey
-            completedRequestKey = requestKey
+            showFirstPage(pageResult)
         } else {
             results = emptyList()
             currentPage = 1
@@ -961,11 +952,13 @@ fun SearchScreen(
 
                         else -> BoxWithConstraints(Modifier.fillMaxSize()) {
                             val spacing = if (portrait) 12.dp else 16.dp
-                            val columns = if (portrait) {
-                                responsiveGridColumns(maxWidth, spacing, minColumns = 2)
-                            } else {
-                                responsiveGridColumns(maxWidth, spacing)
-                            }
+                            val landscape = isLandscapeCover(source.id)
+                            val columns = if (landscape && !portrait) 4 else responsiveGridColumns(
+                                maxWidth,
+                                spacing,
+                                minCardWidth = coverGridMinCardWidth(landscape),
+                                minColumns = if (portrait) 2 else MinGridColumns,
+                            )
                             resultController.columns = columns
                             val resultItemKeyModifier = remember(
                                 source.id, activeGenre, currentNavFocus, fieldFocus, resultController, scope,
@@ -995,7 +988,7 @@ fun SearchScreen(
                                 }
                             }
                             val cardWidth = (maxWidth - spacing * (columns - 1)) / columns
-                            val cardHeight = cardWidth * 1.5f
+                            val cardHeight = coverCardHeight(cardWidth, landscape)
                             val hPad = cardWidth * 0.025f + 2.dp
                             val vPad = cardHeight * 0.025f + 2.dp
                             CompositionLocalProvider(LocalManagedFocusScroll provides true) {
@@ -1057,29 +1050,15 @@ fun SearchScreen(
                                             }
                                         }
                                         Box(resultItemKeyModifier) {
-                                            Column(Modifier.width(cardWidth)) {
-                                                PosterCard(
-                                                    item = item,
-                                                    onClick = itemClick,
-                                                    modifier = Modifier,
-                                                    focusRequester = resultController.requester(index),
-                                                    onFocus = itemFocus,
-                                                    onLongClick = itemLongClick,
-                                                    width = cardWidth,
-                                                    height = cardHeight,
-                                                )
-                                                Spacer(Modifier.height(10.dp))
-                                                Text(
-                                                    text = item.title,
-                                                    color = Palette.Secondary,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(horizontal = 2.dp),
-                                                )
-                                            }
+                                            PosterTile(
+                                                item = item,
+                                                cardWidth = cardWidth,
+                                                cardHeight = cardHeight,
+                                                focusRequester = resultController.requester(index),
+                                                itemClick = itemClick,
+                                                itemLongClick = itemLongClick,
+                                                itemFocus = itemFocus,
+                                            )
                                         }
                                     }
                                     if (loadMoreAvailable) {

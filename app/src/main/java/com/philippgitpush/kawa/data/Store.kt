@@ -183,7 +183,8 @@ object Store {
                 }
             }
             synchronized(this) {
-                helper = KawaDb(appContext, ::reportMigration).also { runCatching { it.setWriteAheadLoggingEnabled(true) } }
+                helper =
+                    KawaDb(appContext, ::reportMigration).also { runCatching { it.setWriteAheadLoggingEnabled(true) } }
             }
         }
     }
@@ -239,10 +240,14 @@ object Store {
         get() = readPref { prefs.getString("last_provider", null) }
         set(value) = prefs.edit().putString("last_provider", value).apply()
 
-    /** ISO 639-1 codes; an empty set disables online subtitle lookup. */
+    /** ISO 639-1 codes; an empty set disables source and online subtitles. */
     var subtitleLanguages: Set<String>
         get() = readPref { prefs.getStringSet("subtitle_languages", null) }?.toSet() ?: setOf("de", "en")
         set(value) = prefs.edit().putStringSet("subtitle_languages", value.toSet()).apply()
+
+    var subtitlesByDefault: Boolean
+        get() = readPref { prefs.getBoolean("subtitles_by_default", false) } ?: false
+        set(value) = prefs.edit().putBoolean("subtitles_by_default", value).apply()
 
     var lastLanguageKind: LanguageKind?
         get() = readPref {

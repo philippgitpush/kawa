@@ -14,6 +14,51 @@ import org.junit.Test
 
 class PolicyTest {
     @Test
+    fun backgroundImagePostersAreExtractedAndUpgraded() {
+        val doc = org.jsoup.Jsoup.parse(
+            "<a href='/item/x/'><div class='cover' style=\"background-image: url('https://example.test/a-120x68.webp');\"></div></a>"
+        )
+        val policy = com.philippgitpush.kawa.data.ImagePolicyConfig(
+            rewrites = listOf(
+                com.philippgitpush.kawa.data.ImageRewrite(
+                    regex = Regex("-\\d+x\\d+(?=\\.(?:jpe?g|png|webp|gif)(?:\\?|$))"),
+                    replace = "",
+                )
+            )
+        )
+        assertEquals(
+            "https://example.test/a.webp",
+            com.philippgitpush.kawa.data.imageUrl("https://example.test/", doc.selectFirst(".cover"), policy = policy),
+        )
+    }
+
+    @Test
+    fun landscapeThumbnailsAreDetectedByAspectRatio() {
+        assertTrue(com.philippgitpush.kawa.ui.isLandscapeThumbnail(160, 90))
+        assertFalse(com.philippgitpush.kawa.ui.isLandscapeThumbnail(100, 100))
+        assertFalse(com.philippgitpush.kawa.ui.isLandscapeThumbnail(90, 160))
+        assertFalse(com.philippgitpush.kawa.ui.isLandscapeThumbnail(110, 100))
+        assertFalse(com.philippgitpush.kawa.ui.isLandscapeThumbnail(160, 0))
+    }
+
+    @Test
+    fun scheduleRequiresAnExplicitOffsetAndValidDate() {
+        val expected = java.time.Instant.parse("2027-01-06T13:00:00Z").toEpochMilli()
+        assertEquals(expected, com.philippgitpush.kawa.data.parseReleaseTime("2027-01-06T20:00:00+07:00"))
+        assertEquals(expected, com.philippgitpush.kawa.data.parseReleaseTime("2027-01-06T13:00:00.000Z"))
+        assertEquals(null, com.philippgitpush.kawa.data.parseReleaseTime("2027-01-06T20:00:00"))
+        assertEquals(null, com.philippgitpush.kawa.data.parseReleaseTime("2027-02-30T20:00:00Z"))
+    }
+
+    @Test
+    fun sourceMinimumVersionIsInclusiveAndNumeric() {
+        val updater = com.philippgitpush.kawa.data.AppUpdater
+        assertTrue(updater.isNewerVersion("1.10.0", "1.9.9"))
+        assertFalse(updater.isNewerVersion("1.7.0", "1.7.0"))
+        assertFalse(updater.isNewerVersion("1.7", "1.7.1"))
+    }
+
+    @Test
     fun gridRejectsInvalidInputsAndNonDirectionalKeys() {
         assertEquals(-1, gridMoveTarget(0, 0, 3, Key.DirectionDown, 0))
         assertEquals(-1, gridMoveTarget(0, 5, 0, Key.DirectionRight))

@@ -115,6 +115,7 @@ internal fun DetailHero(
     expanded: Boolean,
     portrait: Boolean,
     handheld: Boolean,
+    landscapeCover: Boolean,
 ) {
     val d = details
     val seasonCount = remember(d.seasons) {
@@ -166,8 +167,8 @@ internal fun DetailHero(
             Box(
                 modifier = Modifier
                     .padding(bottom = 10.dp)
-                    .width(120.dp)
-                    .height(180.dp)
+                    .width(if (landscapeCover) 220.dp else 120.dp)
+                    .height(if (landscapeCover) 124.dp else 180.dp)
                     .clip(PosterArtShape)
                     .background(Palette.Card)
                     .border(1.dp, Palette.HairlineStrong, PosterArtShape),

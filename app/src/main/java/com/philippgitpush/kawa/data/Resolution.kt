@@ -38,6 +38,7 @@ private val HLS_URL_REGEX = Regex("https?://[^'\"\\s<>]+?\\.m3u8[^'\"\\s<>]*")
 private val MP4_URL_REGEX = Regex("https?://[^'\"\\s<>]+?\\.mp4[^'\"\\s<>]*")
 private val HTML_TITLE_REGEX =
     Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+private val FRAME_BRIDGE_TOKEN_REGEX = Regex("(?:var|let|const)\\s+t\\s*=\\s*[\"']([^\"']+)[\"']")
 
 fun isCloudflareChallenge(html: String): Boolean {
     if (html.isBlank()) return false
@@ -61,6 +62,7 @@ object GateHandler {
         cfg: GateConfig,
     ): String {
         extractRedirect(html, finalUrl, cfg.redirectPatterns)?.let { return it }
+        handleFrameBridge(html, finalUrl, baseUrl, episodeReferer, cfg)?.let { return it }
         val doc by lazy { Jsoup.parse(html, finalUrl) }
 
         val form = cfg.formSelectors.firstNotNullOfOrNull { sel -> doc.selectFirst(sel) }
@@ -107,6 +109,59 @@ object GateHandler {
             if (hasAltcha) throw CaptchaRequiredException(finalUrl, episodeReferer, provider)
         }
         throw SourceException(cfg.failureMessage.replace("\${provider}", provider))
+    }
+
+    private suspend fun handleFrameBridge(
+        html: String,
+        finalUrl: String,
+        baseUrl: String,
+        episodeReferer: String,
+        cfg: GateConfig,
+    ): String? {
+        var pageHtml = html
+        var pageUrl = finalUrl
+        repeat(3) {
+            if (!pageHtml.contains("frameBridge", ignoreCase = true)) return null
+            val token = FRAME_BRIDGE_TOKEN_REGEX.find(pageHtml)?.groupValues?.getOrNull(1)?.trim()
+            if (token.isNullOrBlank()) return null
+            val episodeHtml = Net.getText(episodeReferer, referer = pageUrl)
+            val doc = Jsoup.parse(episodeHtml, episodeReferer)
+            val form = cfg.formSelectors.firstNotNullOfOrNull { doc.selectFirst(it) }
+            val action = form?.attr("action")?.takeIf { it.isNotBlank() }
+                ?.let { absoluteUrl(episodeReferer, it) }
+                ?: cfg.altchaSubmitUrl.replace("\${baseUrl}", baseUrl)
+            val csrf = cleanText(doc.selectFirst(cfg.csrfMetaSelector)?.attr("content"))
+                ?: cleanText(form?.selectFirst(cfg.csrfInputSelector)?.attr("value")).orEmpty()
+            if (csrf.isBlank()) return null
+            val resp = Net.postForm(
+                url = action,
+                fields = mapOf("_token" to csrf, "t" to token),
+                referer = episodeReferer,
+                headers = mapOf("Origin" to originOf(baseUrl)),
+                httpClient = Net.noRedirectClient,
+            )
+            val respUrl = resp.request.url.toString()
+            val (location, body) = resp.use {
+                it.header("Location") to it.body?.string().orEmpty()
+            }
+            if (!isSameHost(respUrl, baseUrl)) return respUrl
+            val loc = location?.takeIf { it.isNotBlank() }?.let { absoluteUrl(action, it) }
+            if (loc != null) {
+                if (!isSameHost(loc, baseUrl)) return loc
+                val next = Net.fetchRaw(loc, referer = episodeReferer)
+                if (!isSameHost(next.finalUrl, baseUrl)) return next.finalUrl
+                pageHtml = next.html
+                pageUrl = next.finalUrl
+                extractRedirect(pageHtml, pageUrl, cfg.redirectPatterns)?.let { return it }
+                return@repeat
+            }
+            extractRedirect(body, action, cfg.redirectPatterns)?.let { return it }
+            val nextToken = FRAME_BRIDGE_TOKEN_REGEX.find(body)?.groupValues?.getOrNull(1)?.trim()
+            if (nextToken.isNullOrBlank() || nextToken == token) return null
+            pageHtml = body
+            pageUrl = action
+        }
+        return null
     }
 
     private suspend fun solveAltcha(
@@ -1135,14 +1190,7 @@ object Hosts {
     private fun encodePathSegment(value: String): String =
         java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
-    private fun languageFromLabel(label: String): String? {
-        val l = label.lowercase()
-        return when {
-            l.contains("german") || l.contains("deutsch") || l == "de" || l.startsWith("de-") -> "de"
-            l.contains("english") || l.contains("englisch") || l == "en" || l.startsWith("en-") -> "en"
-            else -> null
-        }
-    }
+    private fun languageFromLabel(label: String): String? = subtitleLanguageCode(null, label)
 
     // ----------------------------------------------------- proof-of-work solver
 

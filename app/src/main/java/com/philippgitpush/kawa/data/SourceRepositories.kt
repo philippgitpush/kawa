@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.mutableStateOf
 import com.philippgitpush.kawa.KawaApp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -55,6 +57,7 @@ object SourceRepositories {
     internal fun notifySourcesChanged() {
         revision.value = revision.value + 1
     }
+
     val repoState = mutableStateOf<List<SourceRepoStatus>>(emptyList())
 
     val all: List<Source>
@@ -474,31 +477,38 @@ object SourceRepositories {
      * Lazy background update check for configured repositories.
      *
      * Fetches every manifest and compares its version with the cached one. Newer manifests are
-     * written to the cache for the next app launch instead of mutating the live source registry,
-     * so an update can never interrupt navigation/playback or write Compose state from a worker
-     * thread. All network/parse failures are ignored and keep the cached version.
+     * applied to the live source registry on the main thread; network/parse failures are ignored
+     * and keep the cached version.
      */
     suspend fun checkForUpdates() {
         ensureLoaded()
         val snapshot = synchronized(lock) {
             repos.map { it.url to it.version }
         }
+        var changed = false
         for ((url, version) in snapshot) {
-            runCatching { checkRepositoryUpdate(url, version) }
+            if (runCatching { checkRepositoryUpdate(url, version) }.getOrDefault(false)) changed = true
+        }
+        if (changed) withContext(Dispatchers.Main) {
+            synchronized(lock) { rebuildLocked() }
         }
     }
 
-    private suspend fun checkRepositoryUpdate(url: String, currentVersion: String?) {
+    private suspend fun checkRepositoryUpdate(url: String, currentVersion: String?): Boolean {
         val json = fetchRepoJson(url)
         val candidate = parseRepositoryManifest(json, url)
-        if (candidate.sources.isEmpty() && candidate.error != null) return
-        if (!isVersionNewer(currentVersion, candidate.version)) return
+        if (candidate.sources.isEmpty() && candidate.error != null) return false
+        if (!isVersionNewer(currentVersion, candidate.version)) return false
         val checkedAt = System.currentTimeMillis()
         synchronized(lock) {
+            val idx = repos.indexOfFirst { it.url == url }
+            if (idx < 0 || repos[idx].version != currentVersion) return false
             writeCacheFile(url, json)
             val fetched = readFetchedTimes()
             fetched[url] = checkedAt
             writeFetchedTimes(fetched)
+            repos[idx] = candidate.copy(fetchedAt = checkedAt)
         }
+        return true
     }
 }

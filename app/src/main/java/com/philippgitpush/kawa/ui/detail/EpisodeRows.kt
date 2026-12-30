@@ -60,6 +60,10 @@ import com.philippgitpush.kawa.data.ProgressEntry
 import com.philippgitpush.kawa.data.localizeSeasonLabel
 import com.philippgitpush.kawa.data.t
 import java.io.File
+import com.philippgitpush.kawa.data.I18n
+import java.util.Locale
+import java.text.DateFormat
+import java.util.Date
 
 private val SeasonShape = RoundedCornerShape(8.dp)
 private val EpisodeShape = RoundedCornerShape(10.dp)
@@ -348,7 +352,9 @@ internal fun EpisodeRow(
             Column(Modifier.weight(1f)) {
                 val marquee =
                     if (isHandheld() || focused) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier
-                if (!episode.upcoming || showNumber) {
+                val scheduled = episode.upcoming && episode.releaseAtMs != null
+                val showHeading = !episode.upcoming || showNumber || scheduled
+                if (showHeading) {
                     Text(
                         text = if (episode.upcoming) t("media.episode", episode.number) else titleText,
                         color = Palette.Text,
@@ -370,7 +376,7 @@ internal fun EpisodeRow(
                     )
                 }
                 if (episode.upcoming || episode.labels.isNotEmpty()) {
-                    if (!episode.upcoming || showNumber) Spacer(Modifier.height(6.dp))
+                    if (showHeading) Spacer(Modifier.height(6.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -378,10 +384,28 @@ internal fun EpisodeRow(
                         if (episode.upcoming) {
                             EpisodeBadge(EpisodeScheduleColor, emphasis = true) {
                                 Text(
-                                    episode.title,
+                                    if (scheduled) t("media.episode_upcoming") else episode.title,
                                     color = EpisodeScheduleColor,
                                     style = MaterialTheme.typography.labelSmall
                                 )
+                            }
+                            episode.releaseAtMs?.let { release ->
+                                val language = I18n.effectiveLanguage
+                                val label = remember(release, language) {
+                                    DateFormat.getDateTimeInstance(
+                                        DateFormat.MEDIUM,
+                                        DateFormat.SHORT,
+                                        Locale.forLanguageTag(language)
+                                    )
+                                        .format(Date(release))
+                                }
+                                EpisodeBadge(EpisodeScheduleColor) {
+                                    Text(
+                                        label,
+                                        color = EpisodeScheduleColor,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
                             }
                         }
                         val labelColor = if (episode.upcoming) EpisodeScheduleColor else Palette.Secondary

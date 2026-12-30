@@ -8,6 +8,9 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.text.SimpleDateFormat
+import java.util.Locale
 import okhttp3.OkHttpClient
 import org.json.JSONObject
 import org.jsoup.Jsoup
@@ -15,10 +18,32 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URLDecoder
 import java.util.concurrent.ConcurrentHashMap
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 private val PLACEHOLDER_REGEX = Regex("\\$\\{([^{}]+)\\}")
 private const val MAX_JSON_CHARS = 4_000_000
 private const val MAX_EMBEDDED_OBJECTS = 4_000
+
+internal fun parseReleaseTime(raw: String): Long? {
+    for (pattern in listOf("yyyy-MM-dd'T'HH:mm:ssXXX", "yyyy-MM-dd'T'HH:mm:ss.SSSXXX")) {
+        val format = SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }
+        val position = java.text.ParsePosition(0)
+        format.parse(raw, position)?.let { if (position.index == raw.length) return it.time }
+    }
+    return null
+}
+
+private fun parseWholeInt(raw: String?): Int? {
+    val value = raw?.trim() ?: return null
+    return value.toIntOrNull() ?: value.toDoubleOrNull()
+        ?.takeIf { it % 1.0 == 0.0 && it >= Int.MIN_VALUE && it <= Int.MAX_VALUE }
+        ?.toInt()
+}
+
+private fun jsonRootPath(path: String): Boolean =
+    path.trim().let { it.isEmpty() || it == "$" || it == "*" }
 
 /**
  * Generic, data-driven [Source] implementation. Site-specific metadata, selectors, URL templates,
@@ -31,6 +56,9 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
     override val defaultKind: MediaKind = def.kind
     override val baseUrl: String = def.baseUrl
     override val version: String = def.version
+    override val requiredUpdate = def.minAppVersion?.takeIf {
+        AppUpdater.isNewerVersion(it, com.philippgitpush.kawa.BuildConfig.VERSION_NAME)
+    }
     override val language: String? = def.language
     override val colorInt: Int? = def.color
     override val icon: String? = def.icon
@@ -51,13 +79,18 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         val element: Element? = null,
         val anchor: Element? = null,
         val scope: Element? = null,
-        val json: JSONObject? = null,
+        val json: Any? = null,
         val embedded: List<JSONObject>? = null,
         val html: String? = null,
     )
 
     private fun siteUrl(path: String): String =
         absoluteUrl(baseUrl, path) ?: (baseUrl.trimEnd('/') + "/" + path.trimStart('/'))
+
+    private fun providerName(raw: String?): String {
+        val value = raw?.trim().orEmpty()
+        return if (value.isEmpty() || value.equals("Hoster", ignoreCase = true)) displayName else value
+    }
 
     // ------------------------------------------------------------------ IDs & templates
 
@@ -91,6 +124,12 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
                 if (rule.requirePrefix != null && !path.startsWith(rule.requirePrefix)) return null
                 path.takeIf { it.isNotBlank() }
             }
+
+            is IdRule.RegexRule -> {
+                val path = hrefPath(raw) ?: return null
+                if (!rule.pattern.containsMatchIn(path)) return null
+                rule.pattern.replace(path, rule.replace).trim('/').takeIf { it.isNotBlank() }
+            }
         }
     }
 
@@ -114,6 +153,10 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         val vars = LinkedHashMap<String, String?>()
         vars["baseUrl"] = baseUrl
         vars["origin"] = originOf(baseUrl)
+        vars["baseHostLabel"] = runCatching {
+            val host = java.net.URI(baseUrl).host?.lowercase().orEmpty().removePrefix("www.")
+            host.substringBefore('.').ifBlank { host }
+        }.getOrDefault("")
         if (query != null) {
             vars["query"] = query
             vars["queryEncoded"] = java.net.URLEncoder.encode(query, "UTF-8").replace("+", "%20")
@@ -129,6 +172,7 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         vars["episode.media"] = episodeParts.getOrNull(0).orEmpty()
         vars["episode.season"] = episodeParts.getOrNull(1).orEmpty()
         vars["episode.number"] = episodeParts.getOrNull(2).orEmpty()
+        vars["episode.sourceId"] = episodeParts.drop(3).joinToString("#")
         if (media != null) {
             vars["media.id"] = media.id
             vars["media.title"] = media.title
@@ -310,14 +354,27 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
 
     private fun jsonPathAny(obj: Any?, path: String): Any? {
         var current: Any? = obj
-        for (part in path.split('.')) {
+        val normalized = path.trim().removePrefix("$").removePrefix(".")
+        if (normalized.isEmpty()) return current
+        for (part in normalized.split('.')) {
             if (part.isEmpty()) continue
             current = when (val c = current) {
-                is JSONObject -> if (!c.has(part) || c.isNull(part)) return null else c.opt(part)
-                is org.json.JSONArray -> {
-                    val idx = part.toIntOrNull() ?: return null
-                    if (idx < 0 || idx >= c.length()) return null
-                    c.opt(idx)
+                is JSONObject -> when (part) {
+                    "*", "[]" -> org.json.JSONArray().also { values ->
+                        val keys = c.keys()
+                        while (keys.hasNext()) values.put(c.opt(keys.next()))
+                    }
+
+                    else -> if (!c.has(part) || c.isNull(part)) return null else c.opt(part)
+                }
+
+                is org.json.JSONArray -> when (part) {
+                    "*", "[]" -> c
+                    else -> {
+                        val idx = part.toIntOrNull() ?: return null
+                        if (idx < 0 || idx >= c.length()) return null
+                        c.opt(idx)
+                    }
                 }
 
                 else -> return null
@@ -328,7 +385,8 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
 
     private fun jsonPathList(root: Any?, path: String): List<Any?> {
         var currents: List<Any?> = listOf(root)
-        val parts = path.split('.').filter { it.isNotEmpty() }
+        val normalized = path.trim().removePrefix("$").removePrefix(".")
+        val parts = normalized.split('.').filter { it.isNotEmpty() }
         for (part in parts) {
             val next = ArrayList<Any?>()
             for (cur in currents) {
@@ -389,6 +447,22 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
                 listOfNotNull(value as? JSONObject)
             }
             if (list.isNotEmpty()) return list
+        }
+        return emptyList()
+    }
+
+    private fun jsonArrayAt(root: Any, path: String?): org.json.JSONArray? =
+        if (root is org.json.JSONArray && jsonRootPath(path.orEmpty())) root
+        else path?.let { jsonPathAny(root, it) as? org.json.JSONArray }
+
+    private fun jsonObjectsAt(root: Any?, paths: List<String>): List<JSONObject> {
+        if (root == null) return emptyList()
+        for (path in paths) {
+            val value = if (jsonRootPath(path)) root else jsonPathAny(root, path) ?: continue
+            when (value) {
+                is JSONObject -> return listOf(value)
+                is org.json.JSONArray -> return (0 until value.length()).mapNotNull { value.optJSONObject(it) }
+            }
         }
         return emptyList()
     }
@@ -608,8 +682,8 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         return MediaSummary(id, kind, mediaId, title, poster, banner)
     }
 
-    private fun findJsonObjectEnd(text: String, start: Int): Int? {
-        var depth = 0
+    private fun findJsonValueEnd(text: String, start: Int): Int? {
+        val stack = java.util.ArrayDeque<Char>()
         var inString = false
         var escaped = false
         for (i in start until text.length) {
@@ -624,10 +698,15 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
             } else {
                 when (c) {
                     '"' -> inString = true
-                    '{' -> depth++
+                    '{', '[' -> stack.addLast(c)
                     '}' -> {
-                        depth--
-                        if (depth == 0) return i
+                        if (stack.pollLast() != '{') return null
+                        if (stack.isEmpty()) return i
+                    }
+
+                    ']' -> {
+                        if (stack.pollLast() != '[') return null
+                        if (stack.isEmpty()) return i
                     }
                 }
             }
@@ -635,24 +714,31 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         return null
     }
 
-    private fun extractJsonAfterRegex(text: String, pattern: String): JSONObject? {
+    private fun parseJsonValue(raw: String): Any? {
+        val value = raw.trim()
+        if (value.length > MAX_JSON_CHARS) return null
+        return when (value.firstOrNull()) {
+            '{' -> runCatching { JSONObject(value) }.getOrNull()
+            '[' -> runCatching { org.json.JSONArray(value) }.getOrNull()
+            else -> null
+        }
+    }
+
+    private fun extractJsonAfterRegex(text: String, pattern: String): Any? {
         val regex = runCatching { Regex(pattern, RegexOption.DOT_MATCHES_ALL) }.getOrNull() ?: return null
         val match = regex.find(text) ?: return null
         val groupStart = if (match.groupValues.size > 1 && match.groupValues[1].isNotEmpty()) {
             match.groups[1]?.range?.first
         } else null
         val searchFrom = groupStart ?: (match.range.last + 1)
-        val start = text.indexOf('{', searchFrom)
+        val start = text.indexOfAny(charArrayOf('{', '['), searchFrom)
         if (start < 0) return null
-        val end = findJsonObjectEnd(text, start) ?: return null
-        return runCatching { JSONObject(text.substring(start, end + 1)) }.getOrNull()
+        val end = findJsonValueEnd(text, start) ?: return null
+        return parseJsonValue(text.substring(start, end + 1))
     }
 
-    private fun parseJsonRoot(body: String, jsonStartRegex: String?): JSONObject? {
-        val trimmed = body.trimStart()
-        if (trimmed.startsWith("{") && trimmed.length <= MAX_JSON_CHARS) {
-            runCatching { JSONObject(trimmed) }.getOrNull()?.let { return it }
-        }
+    private fun parseJsonRoot(body: String, jsonStartRegex: String?): Any? {
+        parseJsonValue(body)?.let { return it }
         if (jsonStartRegex != null) return extractJsonAfterRegex(body, jsonStartRegex)
         return null
     }
@@ -740,6 +826,20 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         }.getOrDefault(emptyMap())
     }
 
+    private suspend fun enrichMetadataPosters(items: List<MediaSummary>): List<MediaSummary> = coroutineScope {
+        val permits = Semaphore(6)
+        items.map { item ->
+            async {
+                val poster = permits.withPermit {
+                    runCatchingSafe {
+                        MediaInfo.lookup(item.title, item.kind, item.kind == MediaKind.MOVIE, def.id)?.poster
+                    }.getOrNull()
+                }
+                if (poster.isNullOrBlank()) item else item.copy(poster = poster)
+            }
+        }.awaitAll()
+    }
+
     private suspend fun enrichPosters(
         items: List<MediaSummary>,
         container: Element,
@@ -808,6 +908,9 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
                 if (rowCfg.enrich != null) {
                     items = enrichPosters(items, container, rowCfg.enrich, map)
                 }
+                if (rowCfg.metadataPoster) {
+                    items = enrichMetadataPosters(items)
+                }
                 rows.add(HomeRow(title, items))
             }
         }
@@ -822,7 +925,7 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
                     root
                 }
                 if (rowRoot == null) continue
-                val sections: List<JSONObject> = if (rowCfg.arrayPath.isBlank()) {
+                val sections = if (rowRoot is org.json.JSONArray || rowCfg.arrayPath.isBlank()) {
                     listOf(rowRoot)
                 } else {
                     val sectionArray = jsonPathAny(rowRoot, rowCfg.arrayPath) as? org.json.JSONArray ?: continue
@@ -833,14 +936,11 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
                     val title = rowCfg.title?.let { evalSpec(it, sectionCtx) } ?: continue
                     if (title.isBlank()) continue
                     if (rows.any { it.title.equals(title, ignoreCase = true) }) continue
-                    val itemsNode: Any? = if (rowCfg.itemsPath.isBlank()) {
-                        section
-                    } else {
-                        jsonPathAny(section, rowCfg.itemsPath)
-                    }
-                    val itemsArray = itemsNode as? org.json.JSONArray ?: continue
+                    val path = if (section is org.json.JSONArray) rowCfg.arrayPath else rowCfg.itemsPath
+                    val itemsArray = jsonArrayAt(section, path) ?: continue
                     var items = (0 until itemsArray.length())
                         .mapNotNull { i -> itemsArray.optJSONObject(i)?.let { parseJsonMedia(it, rowCfg.map) } }
+                        .filter { rowCfg.excludeTitleRegex?.containsMatchIn(it.title) != true }
                         .distinctBy { it.id }
                     if (rowCfg.take != null) items = items.take(rowCfg.take)
                     if (items.isNotEmpty()) rows.add(HomeRow(title, items))
@@ -885,7 +985,7 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
                     httpClient = clientFor(cfg.request.client)
                 )
                 val root = parseJsonRoot(body, cfg.jsonStartRegex) ?: return SearchSourceResult(emptyList(), false)
-                val arr = cfg.arrayPath?.let { jsonPathAny(root, it) as? org.json.JSONArray }
+                val arr = jsonArrayAt(root, cfg.arrayPath)
                 if (arr == null || cfg.jsonMap == null) return SearchSourceResult(emptyList(), false)
                 val map = cfg.jsonMap
                 val out = ArrayList<MediaSummary>()
@@ -1024,8 +1124,11 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
     }
 
     override suspend fun genres(): List<GenreRef> = withContext(Work.parseDispatcher) {
-        val page = fetchRequest(def.genres.request, baseVars())
         val cfg = def.genres
+        if (cfg.items.isNotEmpty()) {
+            return@withContext cfg.items.map { GenreRef(it.id, it.name) }
+        }
+        val page = fetchRequest(cfg.request, baseVars())
         val jsonCfg = cfg.json
         if (jsonCfg != null) {
             val root = parseJsonRoot(page.html, cfg.jsonStartRegex) ?: return@withContext emptyList()
@@ -1094,7 +1197,15 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
                 val hasMore = jsonCfg.hasMorePath?.let { path ->
                     val raw = jsonScalar(jsonPathAny(root, path))
                     raw != null && raw.isNotBlank() && raw != "false" && raw != "0" && raw != "null"
-                } ?: false
+                } ?: run {
+                    val total = jsonCfg.totalCountPath?.let { path ->
+                        jsonScalar(jsonPathAny(root, path))?.toIntOrNull()
+                    }
+                    val pageSize = jsonCfg.pageSizePath?.let { path ->
+                        jsonScalar(jsonPathAny(root, path))?.toIntOrNull()
+                    }
+                    total != null && pageSize != null && pageSize > 0 && currentPage * pageSize < total
+                }
                 return@withContext MediaPage(items, currentPage, hasMore)
             }
             val map = def.genre.map ?: def.mediaMap
@@ -1158,7 +1269,7 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         val out = ArrayList<SeasonRef>()
         for (obj in jsonPathObjects(cfg.array, ctx)) {
             val itemCtx = EvalContext(json = obj)
-            val number = evalSpec(cfg.number, itemCtx)?.toIntOrNull() ?: continue
+            val number = parseWholeInt(evalSpec(cfg.number, itemCtx)) ?: continue
             if (number < cfg.minNumber) continue
             val rawLabel = cfg.label?.let { evalSpec(it, itemCtx) }
             val label = when {
@@ -1179,8 +1290,9 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         val config = def.details
         val path = seasonId.substringBefore('?').substringBefore('#').trimEnd('/')
         return (label != null && config.extrasLabelRegex?.containsMatchIn(label) == true) ||
-            config.extrasPathRegex?.containsMatchIn(path) == true ||
-            config.seasons?.movieSuffix?.takeIf { it.isNotBlank() }?.let { path.endsWith(it, ignoreCase = true) } == true
+                config.extrasPathRegex?.containsMatchIn(path) == true ||
+                config.seasons?.movieSuffix?.takeIf { it.isNotBlank() }
+                    ?.let { path.endsWith(it, ignoreCase = true) } == true
     }
 
     override suspend fun details(item: MediaSummary): MediaDetails = withContext(Work.parseDispatcher) {
@@ -1279,6 +1391,41 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         return fetchRequest(req, vars)
     }
 
+    private fun hexToBytes(hex: String): ByteArray? {
+        val clean = hex.trim()
+        if (clean.length % 2 != 0) return null
+        val out = ByteArray(clean.length / 2)
+        for (i in out.indices) {
+            val value = clean.substring(i * 2, i * 2 + 2).toIntOrNull(16) ?: return null
+            out[i] = value.toByte()
+        }
+        return out
+    }
+
+    private fun javaStringHash(value: String): Long {
+        var hash = 0L
+        for (ch in value) {
+            hash = ((hash.toInt() shl 5).toLong()) - hash + ch.code
+        }
+        return hash
+    }
+
+    private fun signRequest(cfg: RequestSignConfig, vars: Map<String, String?>): String {
+        if (cfg.algorithm != "hashAesCbcHex") error("Unsupported sign algorithm: ${cfg.algorithm}")
+        val parts = cfg.parts.map { render(it, vars).orEmpty() }.toMutableList()
+        cfg.hashIndex?.let { index ->
+            val hash = javaStringHash(parts.joinToString(cfg.separator))
+            parts.add(index.coerceIn(0, parts.size), hash.toString())
+        }
+        val key = hexToBytes(cfg.keyHex) ?: error("Invalid sign key")
+        val iv = hexToBytes(cfg.ivHex) ?: error("Invalid sign iv")
+        require(key.size == 16 && iv.size == 16) { "Sign key and iv must be 16 bytes" }
+        val input = parts.joinToString(cfg.separator).toByteArray(Charsets.UTF_8)
+        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+        return cipher.doFinal(input).joinToString("") { "%02X".format(it) }
+    }
+
     private suspend fun runSteps(steps: List<RequestStep>, vars: MutableMap<String, String?>): Fetched? {
         var last: Fetched? = null
         for (step in steps) {
@@ -1289,6 +1436,9 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
             step.unlessTemplate?.let { template ->
                 val value = render(template, vars)?.trim().orEmpty()
                 if (value.isNotEmpty() && value != "false" && value != "0") continue
+            }
+            for (signer in step.sign) {
+                vars[signer.name] = signRequest(signer, vars)
             }
             val fetched = fetchStep(step.request, vars)
             val root = parseJsonRoot(fetched.html, null)
@@ -1322,19 +1472,62 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         val fetched = runSteps(cfg.steps, vars) ?: return emptyList()
         val root = parseJsonRoot(fetched.html, null) ?: return emptyList()
         val out = ArrayList<EpisodeItem>()
+        var latest: EpisodeItem? = null
+        var latestContext: EvalContext? = null
         for (obj in jsonPathList(root, cfg.arrayPath).filterIsInstance<JSONObject>()) {
             val ctx = EvalContext(json = obj)
             if (cfg.skipIf != null && matchesSkip(cfg.skipIf, ctx)) continue
-            val number = evalSpec(cfg.number, ctx)?.toIntOrNull() ?: continue
+            val number = parseWholeInt(evalSpec(cfg.number, ctx)) ?: continue
             val title = cfg.title?.let { evalSpec(it, ctx) }?.takeIf { it.isNotBlank() }
                 ?: "${cfg.titleFallbackPrefix} $number"
             val original = cfg.originalTitle?.let { evalSpec(it, ctx) }?.takeIf { it != title }
             val itemVars = HashMap<String, String?>(vars)
             itemVars["number"] = number.toString()
+            val sourceEpisodeId = cfg.id?.let { evalSpec(it, ctx) }.orEmpty()
+            if (cfg.id != null && sourceEpisodeId.isBlank()) continue
+            itemVars["episode.sourceId"] = sourceEpisodeId
             val episodeId = render(cfg.idTemplate, itemVars)?.takeIf { it.isNotBlank() } ?: continue
-            out.add(EpisodeItem(number, title, original, episodeId))
+            val episode = EpisodeItem(number, title, original, episodeId)
+            out.add(episode)
+            if (latest == null || number > latest.number) {
+                latest = episode
+                latestContext = ctx
+            }
         }
-        return out.distinctBy { it.id }
+        val episodes = out.sortedBy { it.number }.distinctBy { it.id }
+        val schedule = cfg.schedule ?: return episodes
+        val last = latest ?: return episodes
+        val nextId = evalSpec(schedule.nextId, EvalContext(json = root))?.toLongOrNull()?.takeIf { it > 0 }
+        if (nextId == null && !matchesSkip(schedule.checkLatestIf, latestContext ?: return episodes)) return episodes
+        val release = runCatchingSafe {
+            withTimeoutOrNull(4000L) {
+                val id = nextId ?: scheduleId(schedule, last.id) ?: return@withTimeoutOrNull null
+                val url =
+                    render(schedule.widgetUrl, mapOf("schedule.id" to id.toString())) ?: return@withTimeoutOrNull null
+                val timestamp = schedule.timestampRegex.find(Net.getText(url))?.groupValues?.getOrNull(1)
+                timestamp?.let(::parseReleaseTime)?.takeIf { it > System.currentTimeMillis() }
+            }
+        }.getOrNull() ?: return episodes
+        if (nextId != null) {
+            val number = last.number + 1
+            return episodes + EpisodeItem(
+                number,
+                "${cfg.titleFallbackPrefix} $number",
+                id = "$seasonId#scheduled#$nextId",
+                upcoming = true,
+                releaseAtMs = release
+            )
+        }
+        return episodes.map { if (it.id == last.id) it.copy(upcoming = true, releaseAtMs = release) else it }
+    }
+
+    private suspend fun scheduleId(schedule: EpisodeScheduleConfig, episodeId: String): Long? {
+        val servers = def.servers.json ?: return null
+        val response = runSteps(servers.steps, baseVars(episodeId = episodeId, pageId = episodeId)) ?: return null
+        val root = parseJsonRoot(response.html, null) ?: return null
+        return jsonObjectsAt(root, servers.arrayPaths).firstNotNullOfOrNull { obj ->
+            evalSpec(schedule.serverId, EvalContext(json = obj))?.toLongOrNull()?.takeIf { it > 0 }
+        }
     }
 
     override suspend fun episodes(seasonId: String): List<EpisodeItem> = withContext(Work.parseDispatcher) {
@@ -1343,7 +1536,7 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         val page = fetchRequest(cfg.request, baseVars(seasonId = seasonId))
         val doc = page.doc
         val numberRegex = cfg.numberFromPathRegex?.let { Regex(it) }
-        doc.select(cfg.rowSelector).mapNotNull { row ->
+        val episodes = doc.select(cfg.rowSelector).mapNotNull { row ->
             val ctx = EvalContext(doc = doc, element = row, anchor = row, scope = row)
             val href = evalSpecs(cfg.href, ctx) ?: return@mapNotNull null
             val path = hrefPath(href) ?: return@mapNotNull null
@@ -1362,6 +1555,24 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
                 languages = cfg.languages.filter { matches(it.selector) }.map { it.language }.distinct(),
             )
         }.distinctBy { it.id }
+        val ordered = if (cfg.sortByNumber) episodes.sortedBy { it.number } else episodes
+        val schedule = cfg.schedule ?: return@withContext ordered
+        val latest = ordered.maxByOrNull { it.number } ?: return@withContext ordered
+        val release = runCatchingSafe {
+            withTimeoutOrNull(6000L) {
+                val vars = baseVars(seasonId = seasonId)
+                vars["episode.id"] = latest.id
+                val fetched = runSteps(schedule.steps, vars) ?: return@withTimeoutOrNull null
+                val root = parseJsonRoot(fetched.html, null) ?: return@withTimeoutOrNull null
+                val ctx = EvalContext(json = root)
+                if (schedule.status != null && schedule.statusValue != null &&
+                    evalSpec(schedule.status, ctx) != schedule.statusValue
+                ) return@withTimeoutOrNull null
+                val raw = evalSpec(schedule.target, ctx) ?: return@withTimeoutOrNull null
+                parseReleaseTime(raw)?.takeIf { it > System.currentTimeMillis() }
+            }
+        }.getOrNull() ?: return@withContext ordered
+        ordered.map { if (it.id == latest.id) it.copy(upcoming = true, releaseAtMs = release) else it }
     }
 
     // ------------------------------------------------------------------ servers
@@ -1391,7 +1602,7 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         val ctx = EvalContext(doc = doc, element = element, anchor = element, scope = element)
         val playUrl = evalSpec(fields.playUrl, ctx)?.trim().orEmpty()
         if (playUrl.isBlank()) return null
-        val provider = fields.provider?.let { evalSpec(it, ctx) } ?: fields.defaultProvider
+        val provider = providerName(fields.provider?.let { evalSpec(it, ctx) } ?: fields.defaultProvider)
         val rawLanguage = fields.language?.let { evalSpec(it, ctx) } ?: rowLanguage ?: fields.defaultLanguage
         val quality = fields.quality?.let { evalQuality(it, ctx) }
         return StreamServer(
@@ -1437,18 +1648,17 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
             if (jsonCfg != null) {
                 val fetched = runSteps(jsonCfg.steps, vars) ?: return@withContext emptyList()
                 val root = parseJsonRoot(fetched.html, null) ?: return@withContext emptyList()
-                val array = jsonCfg.arrayPaths.asSequence()
-                    .mapNotNull { jsonPathAny(root, it) as? org.json.JSONArray }
-                    .firstOrNull() ?: return@withContext emptyList()
+                val objects = jsonObjectsAt(root, jsonCfg.arrayPaths)
+                if (objects.isEmpty()) return@withContext emptyList()
                 val out = ArrayList<StreamServer>()
-                for (i in 0 until array.length()) {
-                    val obj = array.optJSONObject(i) ?: continue
+                for (obj in objects) {
                     val ctx = EvalContext(json = obj)
                     if (jsonCfg.fields.skipIf.any { matchesSkip(it, ctx) }) continue
                     val playUrl = evalSpec(jsonCfg.fields.playUrl, ctx)?.trim().orEmpty()
                     if (playUrl.isBlank()) continue
-                    val provider = jsonCfg.fields.provider?.let { evalSpec(it, ctx) }
-                        ?.takeIf { it.isNotBlank() } ?: jsonCfg.fields.defaultProvider
+                    val provider = providerName(
+                        jsonCfg.fields.provider?.let { evalSpec(it, ctx) } ?: jsonCfg.fields.defaultProvider
+                    )
                     val rawLanguage = jsonCfg.fields.language?.let { evalSpec(it, ctx) }
                         ?.takeIf { it.isNotBlank() } ?: jsonCfg.fields.defaultLanguage
                     val quality = jsonCfg.fields.quality?.let { evalSpec(it, ctx) }
@@ -1604,6 +1814,72 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         return Hosts.resolve(hoster, referer = pageUrl, provider = server.provider)
     }
 
+    private suspend fun fetchSubtitles(
+        cfg: JsonSubtitlesConfig,
+        media: MediaSummary,
+        server: StreamServer,
+    ): List<SubtitleTrack> {
+        val vars = baseVars(media = media, episodeId = server.refererPath, server = server)
+        val fetched = runSteps(cfg.steps, vars) ?: return emptyList()
+        val root = parseJsonRoot(fetched.html, null) ?: return emptyList()
+        val objects = jsonObjectsAt(root, listOf(cfg.arrayPath))
+        return objects.mapNotNull { obj ->
+            val ctx = EvalContext(json = obj)
+            val rawUrl = evalSpec(cfg.url, ctx)?.trim().orEmpty()
+            if (rawUrl.isBlank()) return@mapNotNull null
+            val url = absoluteUrl(baseUrl, rawUrl) ?: rawUrl
+            val label = cfg.label?.let { evalSpec(it, ctx) }?.takeIf { it.isNotBlank() }
+                ?: t("common.subtitles")
+            val language = cfg.language?.let { evalSpec(it, ctx) }?.takeIf { it.isNotBlank() }
+            SubtitleTrack(url, label, language)
+        }
+    }
+
+    private suspend fun resolveJson(
+        media: MediaSummary,
+        server: StreamServer,
+        cfg: JsonResolveConfig,
+    ): ResolvedStream {
+        val vars = baseVars(media = media, server = server)
+        val fetched = runSteps(cfg.steps, vars) ?: throw SourceException("${server.provider}: no response")
+        val root = parseJsonRoot(fetched.html, null) ?: throw SourceException("${server.provider}: invalid response")
+        var url: String? = null
+        for (obj in jsonObjectsAt(root, cfg.arrayPaths)) {
+            val raw = evalSpec(cfg.playUrl, EvalContext(json = obj))?.trim().orEmpty()
+            if (raw.isBlank()) continue
+            url = absoluteUrl(baseUrl, raw) ?: raw
+            break
+        }
+        if (url.isNullOrBlank()) throw SourceException("${server.provider}: no stream")
+        vars["stream.url"] = url
+        val headers = cfg.headers.mapValues { (_, value) -> render(value, vars).orEmpty() }
+            .filterValues { it.isNotBlank() }
+        val subtitles = cfg.subtitles?.let { sub ->
+            val subRoot = if (sub.steps.isNotEmpty()) {
+                val fetched = runSteps(sub.steps, vars) ?: return@let emptyList()
+                parseJsonRoot(fetched.html, null) ?: return@let emptyList()
+            } else {
+                root
+            }
+            jsonObjectsAt(subRoot, listOf(sub.arrayPath)).mapNotNull { obj ->
+                val ctx = EvalContext(json = obj)
+                val rawUrl = evalSpec(sub.url, ctx)?.trim().orEmpty()
+                if (rawUrl.isBlank()) return@mapNotNull null
+                val subUrl = absoluteUrl(baseUrl, rawUrl) ?: rawUrl
+                val label = sub.label?.let { evalSpec(it, ctx) }?.takeIf { it.isNotBlank() }
+                    ?: t("common.subtitles")
+                val language = sub.language?.let { evalSpec(it, ctx) }?.takeIf { it.isNotBlank() }
+                SubtitleTrack(subUrl, label, language)
+            }
+        }.orEmpty()
+        return ResolvedStream(
+            url = url,
+            headers = headers,
+            isHls = url.substringBefore('?').contains(".m3u8", ignoreCase = true),
+            subtitles = subtitles,
+        )
+    }
+
     private suspend fun resolveHoster(
         media: MediaSummary,
         server: StreamServer,
@@ -1612,8 +1888,8 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         val vars = baseVars(media = media, server = server)
         val referer = render(cfg.referer, vars)?.takeIf { it.isNotBlank() }
         val url = absoluteUrl(baseUrl, server.playUrl) ?: server.playUrl
-        try {
-            return Hosts.resolve(
+        val resolved = try {
+            Hosts.resolve(
                 url,
                 referer = referer,
                 provider = server.provider,
@@ -1626,6 +1902,15 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
             }
             throw e
         }
+        if (cfg.subtitles == null) return resolved
+        val subtitles = try {
+            fetchSubtitles(cfg.subtitles, media, server)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        return if (subtitles.isEmpty()) resolved else resolved.copy(subtitles = subtitles)
     }
 
     override suspend fun resolveServer(media: MediaSummary, server: StreamServer): ResolvedStream =
@@ -1634,6 +1919,7 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
                 is SiteGateResolveConfig -> resolveSiteGate(media, server, cfg)
                 is TokenExchangeResolveConfig -> resolveTokenExchange(media, server, cfg)
                 is HosterResolveConfig -> resolveHoster(media, server, cfg)
+                is JsonResolveConfig -> resolveJson(media, server, cfg)
             }
         }
 }

@@ -123,7 +123,10 @@ fun HomeScreen(
     val pendingRow = remember(source.id) { PendingRowKey() }
     val rowHeights = remember(source.id) { mutableMapOf<String, Int>() }
     val density = LocalDensity.current
-    val feedRowHeightPx = remember(density) { with(density) { 330.dp.roundToPx() } }
+    val landscapeCovers = isLandscapeCover(source.id)
+    val feedRowHeightPx = remember(density, landscapeCovers) {
+        with(density) { (if (landscapeCovers) 230.dp else 330.dp).roundToPx() }
+    }
     val continueRowHeightPx = remember(density) { with(density) { 224.dp.roundToPx() } }
     val updateRowHeightPx = remember(density) { with(density) { 100.dp.roundToPx() } }
     val startTarget = remember(source.id) { NavigationMemory.homeFocus[source.id] }

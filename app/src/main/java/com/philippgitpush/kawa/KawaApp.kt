@@ -54,8 +54,8 @@ class KawaApp : Application(), SingletonImageLoader.Factory {
             // journal setup and TLS/client construction don't hitch the first cover row.
             runCatching { SingletonImageLoader.get(this@KawaApp) }
             runCatching { imageClient }
-            // Lazy-check source repositories in the background: newer manifests are cached for
-            // the next launch without mutating live sources; failures keep the cached rules.
+            // Lazy-check source repositories in the background; newer manifests are applied
+            // live, failures keep the cached rules.
             launch { runCatching { SourceRepositories.checkForUpdates() } }
         }
     }

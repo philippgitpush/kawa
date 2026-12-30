@@ -45,6 +45,7 @@ object SourcePackageParser {
                             itemsPath = r.optString("itemsPath", ""),
                             map = parseJsonMediaMap(mapObj),
                             take = if (r.has("take")) r.optInt("take") else null,
+                            excludeTitleRegex = r.strOrNull("excludeTitleRegex")?.let { Regex(it) },
                         )
                     }
                 }
@@ -99,6 +100,13 @@ object SourcePackageParser {
                 filter = parseGenreFilter(j.optJSONObject("filter")),
             )
         }
+        val genreItems = genresObj.optJSONArray("items")?.let { arr ->
+            (0 until arr.length()).mapNotNull { idx ->
+                val item = arr.optJSONObject(idx) ?: return@mapNotNull null
+                val itemId = item.strOrNull("id") ?: return@mapNotNull null
+                GenreItemConfig(itemId, item.strOrNull("name") ?: itemId)
+            }
+        }.orEmpty()
         val genres = GenresConfig(
             request = parseRequest(genresObj.optJSONObject("request"), defaultUrl = baseUrl),
             itemSelector = genresObj.strOrNull("itemSelector").orEmpty(),
@@ -108,8 +116,9 @@ object SourcePackageParser {
             nameFallbackFromIdSlug = genresObj.optBoolean("nameFallbackFromIdSlug", false),
             jsonStartRegex = genresObj.strOrNull("jsonStartRegex"),
             json = genresJson,
+            items = genreItems,
         )
-        if (genres.json == null) {
+        if (genres.json == null && genres.items.isEmpty()) {
             require(genres.itemSelector.isNotBlank()) { "source $id: genres.itemSelector missing" }
             require(genres.id != null) { "source $id: genres.id missing" }
             require(genres.name != null) { "source $id: genres.name missing" }
@@ -124,6 +133,8 @@ object SourcePackageParser {
                 arrayPath = j.strOrNull("arrayPath") ?: error("source $id: genre.json.arrayPath missing"),
                 map = parseJsonMediaMap(mapObj),
                 hasMorePath = j.strOrNull("hasMorePath"),
+                totalCountPath = j.strOrNull("totalCountPath"),
+                pageSizePath = j.strOrNull("pageSizePath"),
             )
         }
         val genre = GenreConfig(
@@ -191,6 +202,18 @@ object SourcePackageParser {
                 href = parseValueSpecs(e.opt("href")),
                 number = parseValueSpecs(e.opt("number")),
                 numberFromPathRegex = e.strOrNull("numberFromPathRegex"),
+                sortByNumber = e.optBoolean("sortByNumber", false),
+                schedule = e.optJSONObject("schedule")?.let { sc ->
+                    EpisodeCountdownConfig(
+                        steps = sc.optJSONArray("steps")?.let(::parseSteps).orEmpty().ifEmpty {
+                            error("source $id: episodes.schedule.steps missing")
+                        },
+                        status = sc.optJSONObject("status")?.let(::parseValueSpec),
+                        statusValue = sc.strOrNull("statusValue"),
+                        target = sc.optJSONObject("target")?.let(::parseValueSpec)
+                            ?: error("source $id: episodes.schedule.target missing"),
+                    )
+                },
                 title = parseValueSpecs(e.opt("title")),
                 originalTitle = parseValueSpecs(e.opt("originalTitle")),
                 providers = e.optJSONObject("providers")?.let(::parseValueSpec),
@@ -280,6 +303,7 @@ object SourcePackageParser {
             id = id,
             name = name,
             version = o.optString("version", "1.0.0"),
+            minAppVersion = o.strOrNull("minAppVersion"),
             kind = parseKind(o.optString("kind", "anime")),
             baseUrl = baseUrl,
             language = o.strOrNull("language"),
@@ -291,6 +315,12 @@ object SourcePackageParser {
                     episodeArt = c.optBoolean("episodeArt", false),
                     shikimoriFallback = c.optBoolean("shikimoriFallback", false),
                     animeSkip = c.optBoolean("animeSkip", false),
+                    metadataPoster = c.optBoolean("metadataPoster", false),
+                    coverFormat = if (c.optString("coverFormat", "portrait").equals("landscape", ignoreCase = true)) {
+                        CoverFormat.LANDSCAPE
+                    } else {
+                        CoverFormat.PORTRAIT
+                    },
                 )
             } ?: SourceCapabilities(),
             imagePolicy = parseImagePolicy(o.optJSONObject("imagePolicy")),
@@ -377,6 +407,11 @@ object SourcePackageParser {
             val ruleValue = when (rule.optString("type", "pathSegment")) {
                 "lastSegment" -> IdRule.LastSegment(rule.optString("prefix", ""))
                 "fullPath" -> IdRule.FullPath(rule.strOrNull("requirePrefix"))
+                "regex" -> IdRule.RegexRule(
+                    pattern = Regex(rule.strOrNull("regex") ?: error("idRule $key regex missing")),
+                    replace = rule.optString("replace"),
+                )
+
                 else -> IdRule.PathSegment(rule.strOrNull("marker") ?: error("idRule $key marker missing"))
             }
             out[key] = ruleValue
@@ -584,6 +619,7 @@ object SourcePackageParser {
             title = title,
             itemQueries = queries,
             request = o.optJSONObject("request")?.let { parseRequest(it, defaultUrl = null) },
+            metadataPoster = o.optBoolean("metadataPoster", false),
             map = o.optJSONObject("mediaMap")?.let(::parseMediaMap),
             enrich = o.optJSONObject("enrichPoster")?.let { e ->
                 CollectionEnrichConfig(
@@ -696,16 +732,45 @@ object SourcePackageParser {
                     ex.optJSONObject(key)?.let { spec -> extract[key] = parseValueSpec(spec) }
                 }
             }
+            val sign = s.optJSONArray("sign")?.let { signers ->
+                (0 until signers.length()).mapNotNull { signerIdx ->
+                    signers.optJSONObject(signerIdx)?.let { signer ->
+                        val name = signer.strOrNull("name") ?: error("step sign name missing")
+                        val parts = signer.optJSONArray("parts")?.let { partArray ->
+                            (0 until partArray.length()).map { partArray.optString(it) }
+                        } ?: error("step sign $name: parts missing")
+                        RequestSignConfig(
+                            name = name,
+                            algorithm = signer.optString("algorithm", "hashAesCbcHex"),
+                            parts = parts,
+                            separator = signer.optString("separator", "|"),
+                            hashIndex = if (signer.has("hashIndex")) signer.optInt("hashIndex") else null,
+                            keyHex = signer.strOrNull("keyHex") ?: error("step sign $name: keyHex missing"),
+                            ivHex = signer.strOrNull("ivHex") ?: error("step sign $name: ivHex missing"),
+                        )
+                    }
+                }
+            }.orEmpty()
             RequestStep(
                 request = req,
                 whenTemplate = s.strOrNull("when"),
                 unlessTemplate = s.strOrNull("unless"),
                 embeddedJson = s.optBoolean("embeddedJson", false),
                 extract = extract,
+                sign = sign,
             )
         }
 
     private fun parseJsonEpisodes(o: JSONObject): JsonEpisodesConfig = JsonEpisodesConfig(
+        schedule = o.optJSONObject("schedule")?.let { s ->
+            EpisodeScheduleConfig(
+                nextId = parseValueSpec(s.getJSONObject("nextId")),
+                checkLatestIf = requireNotNull(parseJsonSkip(s.getJSONObject("checkLatestIf"))),
+                serverId = parseValueSpec(s.getJSONObject("serverId")),
+                widgetUrl = s.getString("widgetUrl"),
+                timestampRegex = Regex(s.getString("timestampRegex")),
+            )
+        },
         steps = o.optJSONArray("steps")?.let(::parseSteps).orEmpty()
             .ifEmpty { error("episodes.json.steps missing") },
         arrayPath = o.strOrNull("arrayPath") ?: error("episodes.json.arrayPath missing"),
@@ -713,7 +778,12 @@ object SourcePackageParser {
             ?: error("episodes.json.number missing"),
         title = o.optJSONObject("title")?.let(::parseValueSpec),
         originalTitle = o.optJSONObject("originalTitle")?.let(::parseValueSpec),
-        idTemplate = o.optString("idTemplate", "\${season.media}#\${season.number}#\${number}"),
+        id = o.optJSONObject("id")?.let(::parseValueSpec),
+        idTemplate = o.optString(
+            "idTemplate",
+            if (o.optJSONObject("id") != null) "$JSON_EPISODE_ID_TEMPLATE#\${episode.sourceId}"
+            else JSON_EPISODE_ID_TEMPLATE,
+        ),
         skipIf = o.opt("skipIf")?.let { v -> parseJsonSkipList(v).firstOrNull() },
         titleFallbackPrefix = o.optString("titleFallbackPrefix", "Episode"),
     )
@@ -759,6 +829,32 @@ object SourcePackageParser {
                 errorMissingHoster = o.optString("errorMissingHoster", "Hoster-Adresse fehlt"),
             )
 
+            "json" -> {
+                val subtitles = o.optJSONObject("subtitles")?.let { sub ->
+                    val fields = sub.optJSONObject("fields") ?: sub
+                    JsonResolveSubtitlesConfig(
+                        steps = sub.optJSONArray("steps")?.let(::parseSteps).orEmpty(),
+                        arrayPath = sub.optString("arrayPath", "$"),
+                        url = fields.optJSONObject("url")?.let(::parseValueSpec)
+                            ?: error("$sourceId: resolve.subtitles.url missing"),
+                        label = fields.optJSONObject("label")?.let(::parseValueSpec),
+                        language = fields.optJSONObject("language")?.let(::parseValueSpec),
+                    )
+                }
+                val arrayPaths = o.optJSONArray("arrayPaths")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+                }.orEmpty().ifEmpty { listOf("$") }
+                JsonResolveConfig(
+                    steps = o.optJSONArray("steps")?.let(::parseSteps).orEmpty()
+                        .ifEmpty { error("$sourceId: resolve.steps missing") },
+                    arrayPaths = arrayPaths,
+                    playUrl = o.optJSONObject("playUrl")?.let(::parseValueSpec)
+                        ?: error("$sourceId: resolve.playUrl missing"),
+                    headers = parseStringPairs(o.optJSONObject("headers")).toMap(),
+                    subtitles = subtitles,
+                )
+            }
+
             "hoster" -> {
                 val handlers = ArrayList<HostHandlerConfig>()
                 o.optJSONArray("hostHandlers")?.let { arr ->
@@ -769,11 +865,24 @@ object SourcePackageParser {
                         handlers.add(HostHandlerConfig(contains, handler))
                     }
                 }
+                val subtitles = o.optJSONObject("subtitles")?.let { sub ->
+                    val fields = sub.optJSONObject("fields") ?: sub
+                    JsonSubtitlesConfig(
+                        steps = sub.optJSONArray("steps")?.let(::parseSteps).orEmpty()
+                            .ifEmpty { error("$sourceId: subtitles.steps missing") },
+                        arrayPath = sub.optString("arrayPath", "$"),
+                        url = fields.optJSONObject("url")?.let(::parseValueSpec)
+                            ?: error("$sourceId: subtitles.url missing"),
+                        label = fields.optJSONObject("label")?.let(::parseValueSpec),
+                        language = fields.optJSONObject("language")?.let(::parseValueSpec),
+                    )
+                }
                 HosterResolveConfig(
                     referer = o.strOrNull("referer"),
                     hostHandlers = handlers,
                     webFallbackHosts = o.stringList("webFallbackHosts"),
                     scrollToSelector = o.strOrNull("scrollToSelector")?.takeIf { it.length <= 512 },
+                    subtitles = subtitles,
                 )
             }
 

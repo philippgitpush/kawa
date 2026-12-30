@@ -28,6 +28,7 @@ internal data class TrackChoice(
     val index: Int,
     val label: String,
     val selected: Boolean,
+    val language: String? = null,
 )
 
 internal fun collectTracks(tracks: Tracks?, type: Int): List<TrackChoice> {
@@ -41,7 +42,7 @@ internal fun collectTracks(tracks: Tracks?, type: Int): List<TrackChoice> {
             val label = listOfNotNull(fmt.label, fmt.language, fmt.id)
                 .firstOrNull { !it.isNullOrBlank() } ?: t("player.track_number", out.size + 1)
             val selected = runCatching { group.isTrackSelected(i) }.getOrDefault(false)
-            out.add(TrackChoice(type, group, i, label, selected))
+            out.add(TrackChoice(type, group, i, label, selected, fmt.language))
         }
     }
     return out

@@ -4,7 +4,6 @@ import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -198,14 +197,23 @@ internal fun FeedRow(
     controllers: MutableMap<String, RowFocusController>,
     onNavigateVertical: (delta: Int) -> Unit,
     onItemFocus: (Int) -> Unit,
+    rowKey: String = row.title,
 ) {
-    val memoryKey = remember(sourceId, row.title) { "$sourceId|${row.title}" }
+    val landscape = isLandscapeCover(sourceId)
+    val cardWidth = when {
+        landscape && portrait -> 200.dp
+        landscape -> 220.dp
+        portrait -> 128.dp
+        else -> 148.dp
+    }
+    val cardHeight = coverCardHeight(cardWidth, landscape)
+    val memoryKey = remember(sourceId, rowKey) { "$sourceId|$rowKey" }
     val rowState = remember(memoryKey) {
         NavigationMemory.homeRowStates.getOrPut(memoryKey) { LazyListState() }
     }
     val focusMarginPx = with(LocalDensity.current) { 16.dp.roundToPx() }
     val controller = remember(memoryKey, controllers, focusMarginPx) {
-        controllers.getOrPut(row.title) {
+        controllers.getOrPut(rowKey) {
             RowFocusController(
                 rowState,
                 initialIndex = NavigationMemory.homeRowFocus[memoryKey] ?: 0,
@@ -315,40 +323,26 @@ internal fun FeedRow(
                         }
                     }
                 }
-                val cardWidth = if (portrait) 128.dp else 148.dp
-                Column(Modifier.width(cardWidth)) {
-                    PosterCard(
-                        item = item,
-                        width = cardWidth,
-                        height = cardWidth * 1.5f,
-                        onClick = itemClick,
-                        onFocus = itemFocus,
-                        onLongClick = itemLongClick,
-                        focusRequester = controller.requester(index),
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = item.title,
-                        color = Palette.Secondary,
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .padding(horizontal = 2.dp)
-                            .then(
-                                if (isHandheld() || marqueeKey.value == itemKey) {
-                                    Modifier.basicMarquee(
-                                        iterations = Int.MAX_VALUE,
-                                        repeatDelayMillis = 1400,
-                                        initialDelayMillis = 600,
-                                        velocity = 32.dp,
-                                    )
-                                } else {
-                                    Modifier
-                                }
-                            ),
-                    )
-                }
+                PosterTile(
+                    item = item,
+                    cardWidth = cardWidth,
+                    cardHeight = cardHeight,
+                    focusRequester = controller.requester(index),
+                    itemClick = itemClick,
+                    itemLongClick = itemLongClick,
+                    itemFocus = itemFocus,
+                    titleModifier = Modifier,
+                    marquee = if (isHandheld() || marqueeKey.value == itemKey) {
+                        Modifier.basicMarquee(
+                            iterations = Int.MAX_VALUE,
+                            repeatDelayMillis = 1400,
+                            initialDelayMillis = 600,
+                            velocity = 32.dp,
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
             }
         }
     }

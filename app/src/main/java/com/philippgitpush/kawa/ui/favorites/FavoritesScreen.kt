@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -75,8 +74,9 @@ fun FavoritesScreen(
     }
     val controller = memory.controller
     val allFavorites = Store.favorites()
-    val favorites = remember(allFavorites, enabledSources) {
-        allFavorites.filter { item -> enabledSources.any { it.id == item.sourceId } }
+    val enabledIds = remember(enabledSources) { enabledSources.mapTo(hashSetOf()) { it.id } }
+    val favorites = remember(allFavorites, enabledIds) {
+        allFavorites.filter { it.sourceId in enabledIds }
     }
     val scope = rememberCoroutineScope()
     val portrait = usePortraitScreenLayout()
@@ -299,7 +299,7 @@ fun FavoritesScreen(
                                     itemFocus = itemFocus,
                                 )
 
-}
+                            }
                         }
                     }
                 }

@@ -191,7 +191,7 @@ object AppUpdater {
             ?: apks.firstOrNull()?.second
     }
 
-    private fun isNewerVersion(remote: String, current: String): Boolean {
+    internal fun isNewerVersion(remote: String, current: String): Boolean {
         val a = parseVersion(remote)
         val b = parseVersion(current)
         if (a.isEmpty()) return false

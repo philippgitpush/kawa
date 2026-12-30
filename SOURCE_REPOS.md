@@ -59,6 +59,7 @@ Each object in `sources` describes one website. The main parts are:
 | Part | What it does |
 | --- | --- |
 | `id`, `name`, `version` | Identity and display name. Keep `id` stable across updates. |
+| `minAppVersion` | Optional minimum Kawa version per source, e.g. `"1.7.0"`. Older builds supporting this field show the source in Settings but cannot enable it. Omit for no restriction. |
 | `kind` | `anime`, `series` or `movie`. |
 | `baseUrl` | Website root, for example `https://example.com/`. |
 | `language`, `color`, `icon`, `darkText` | Optional look: language code, hex color, icon path, text contrast. |

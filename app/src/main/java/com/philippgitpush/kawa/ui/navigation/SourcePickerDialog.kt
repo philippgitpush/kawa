@@ -10,6 +10,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -21,11 +24,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import kotlinx.coroutines.delay
 import com.philippgitpush.kawa.data.Sources
 import com.philippgitpush.kawa.data.t
 
@@ -39,12 +40,8 @@ internal fun SourcePickerDialog(
 ) {
     val sourceRevision = Sources.revision
     val allSources = remember(sourceRevision) { Sources.enabled }
-    val active = allSources.firstOrNull { it.id == activeSourceId } ?: allSources.firstOrNull()
+    val activeIndex = allSources.indexOfFirst { it.id == activeSourceId }.coerceAtLeast(0)
     val activeFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        delay(80)
-        runCatching { activeFocus.requestFocus() }
-    }
     Dialog(
         onDismissRequest = {
             onDismiss()
@@ -74,36 +71,46 @@ internal fun SourcePickerDialog(
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     )
-                    allSources.forEach { source ->
-                        val selected = source.id == active?.id
-                        TvClickable(
-                            onClick = { onSelect(source.id) },
-                            modifier = Modifier.fillMaxWidth(),
-                            focusRequester = if (selected) activeFocus else null,
-                        ) { focused ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(NavItemShape)
-                                    .background(if (focused) colors.surfaceFocused else Color.Transparent)
-                                    .then(
-                                        if (focused) Modifier.border(
-                                            2.dp,
-                                            colors.focusRing,
-                                            NavItemShape
-                                        ) else Modifier
+                    val listState = rememberLazyListState(initialFirstVisibleItemIndex = activeIndex)
+                    val activeId = allSources.getOrNull(activeIndex)?.id
+                    LaunchedEffect(activeId) {
+                        if (activeId != null) requestFocusNow(activeFocus, attempts = 20)
+                    }
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.weight(1f, fill = false)
+                            .then(rememberSoftEdgeFade(listState, top = 20.dp, bottom = 20.dp)),
+                    ) {
+                        items(allSources, key = { it.id }) { source ->
+                            TvClickable(
+                                onClick = { onSelect(source.id) },
+                                modifier = Modifier.fillMaxWidth(),
+                                focusRequester = if (source.id == activeId) activeFocus else null,
+                            ) { focused ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(NavItemShape)
+                                        .background(if (focused) colors.surfaceFocused else Color.Transparent)
+                                        .then(
+                                            if (focused) Modifier.border(
+                                                2.dp,
+                                                colors.focusRing,
+                                                NavItemShape
+                                            ) else Modifier
+                                        )
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    SourceAvatar(sourceId = source.id, label = source.displayName, size = 34.dp)
+                                    Spacer(Modifier.width(14.dp))
+                                    Text(
+                                        text = source.displayName,
+                                        color = if (focused) colors.text else colors.textSecondary,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        modifier = Modifier.weight(1f),
                                     )
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                SourceAvatar(sourceId = source.id, label = source.displayName, size = 34.dp)
-                                Spacer(Modifier.width(14.dp))
-                                Text(
-                                    text = source.displayName,
-                                    color = if (focused) colors.text else colors.textSecondary,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    modifier = Modifier.weight(1f),
-                                )
+                                }
                             }
                         }
                     }

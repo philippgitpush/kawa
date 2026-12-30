@@ -28,6 +28,7 @@ data class MediaInfoData(
     val studio: String? = null,
     val originalTitle: String? = null,
     val trailerUrl: String? = null,
+    val poster: String? = null,
 )
 
 /**
@@ -64,6 +65,7 @@ object MediaInfo {
               status
               studios { nodes { name } }
               characters(sort: [ROLE, RELEVANCE], perPage: 6) { nodes { name { full } } }
+              coverImage { extraLarge large }
               trailer { id site }
             }
           }
@@ -113,8 +115,9 @@ object MediaInfo {
                 }
             }
             val result = try {
-                if (anime) animeInfo(cleanTitle)
-                else screenInfo(cleanTitle, isMovie, sourceId)
+                val queryTitle = cleanSearchTitle(cleanTitle)
+                if (anime) animeInfo(queryTitle)
+                else screenInfo(queryTitle, isMovie, sourceId)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -125,7 +128,7 @@ object MediaInfo {
         }
     }
 
-    fun merge(details: MediaDetails, info: MediaInfoData): MediaDetails {
+    fun merge(details: MediaDetails, info: MediaInfoData, preferPoster: Boolean = false): MediaDetails {
         val currentOverview = details.overview?.trim().orEmpty()
         val infoOverview = info.overview?.trim().orEmpty()
         val overview = when {
@@ -143,7 +146,14 @@ object MediaInfo {
             .filter { it.isNotEmpty() }
             .distinctBy { it.lowercase() }
         val year = details.year?.trim()?.takeIf { it.isNotEmpty() } ?: info.year?.trim()?.takeIf { it.isNotEmpty() }
+        val sourcePoster = details.summary.poster?.takeIf { it.isNotBlank() }
+        val poster = if (preferPoster) {
+            info.poster?.takeIf { it.isNotBlank() } ?: sourcePoster
+        } else {
+            sourcePoster ?: info.poster?.takeIf { it.isNotBlank() }
+        }
         return details.copy(
+            summary = details.summary.copy(poster = poster),
             overview = overview,
             genres = genres,
             cast = cast,
@@ -192,6 +202,7 @@ object MediaInfo {
             studio = a.studio?.takeIf { it.isNotBlank() } ?: b.studio,
             originalTitle = a.originalTitle?.takeIf { it.isNotBlank() } ?: b.originalTitle,
             trailerUrl = a.trailerUrl?.takeIf { it.isNotBlank() } ?: b.trailerUrl,
+            poster = a.poster?.takeIf { it.isNotBlank() } ?: b.poster,
         )
     }
 
@@ -269,6 +280,9 @@ object MediaInfo {
                 Trailers.youtubeUrl(trailer.optString("id"))
             } else null
         }
+        val poster = chosen.optJSONObject("coverImage")?.let { image ->
+            image.optString("extraLarge").ifBlank { image.optString("large") }.takeIf { it.isNotBlank() }
+        }
         return MediaInfoData(
             overview = overview,
             genres = genres,
@@ -281,6 +295,7 @@ object MediaInfo {
             studio = studio,
             originalTitle = originalTitle,
             trailerUrl = trailerUrl,
+            poster = poster,
         )
     }
 
@@ -331,6 +346,9 @@ object MediaInfo {
             Trailers.youtubeUrl(trailer.optString("youtube_id"))
                 ?: Trailers.youtubeUrl(trailer.optString("url"))
         }
+        val poster = chosen.optJSONObject("images")?.optJSONObject("jpg")?.let { image ->
+            image.optString("large_image_url").ifBlank { image.optString("image_url") }.takeIf { it.isNotBlank() }
+        }
         return MediaInfoData(
             overview = overview,
             genres = genres.distinct(),
@@ -342,19 +360,21 @@ object MediaInfo {
             studio = studio,
             originalTitle = chosen.optString("title_japanese").takeIf { it.isNotBlank() },
             trailerUrl = trailerUrl,
+            poster = poster,
         )
     }
 
     // ------------------------------------------------------------ series/movies
 
     private suspend fun screenInfo(title: String, isMovie: Boolean, sourceId: String): MediaInfoData? {
-        val type = if (isMovie) "movie" else "series"
-        val primary = runCatching { cinemetaInfo(title, type) }.getOrNull()
-        val needsFallback = !isMovie && (primary == null ||
+        if (isMovie) return runCatching { cinemetaInfo(title, "movie") }.getOrNull()
+        val primary = runCatching { tvmazeInfo(title) }.getOrNull()
+        val needsFallback = primary == null ||
                 primary.overview.isNullOrBlank() ||
                 primary.genres.isEmpty() ||
-                primary.year.isNullOrBlank())
-        val fallback = if (needsFallback) runCatching { tvmazeInfo(title) }.getOrNull() else null
+                primary.year.isNullOrBlank() ||
+                primary.poster.isNullOrBlank()
+        val fallback = if (needsFallback) runCatching { cinemetaInfo(title, "series") }.getOrNull() else null
         return mergeInfo(primary, fallback)
     }
 
@@ -389,6 +409,9 @@ object MediaInfo {
         val rating = meta.optString("imdbRating").toDoubleOrNull()
         val runtime = Regex("\\d+").find(meta.optString("runtime"))?.value?.toIntOrNull()
         val trailerUrl = cinemetaTrailer(meta)
+        val poster = meta.optString("poster")
+            .replace("/poster/small/", "/poster/medium/")
+            .takeIf { it.isNotBlank() }
         return MediaInfoData(
             overview = overview,
             genres = genres,
@@ -398,6 +421,7 @@ object MediaInfo {
             status = localizeStatus(meta.optString("status")),
             runtimeMinutes = runtime,
             trailerUrl = trailerUrl,
+            poster = poster,
         )
     }
 
@@ -454,6 +478,9 @@ object MediaInfo {
             ?: show.optJSONObject("webChannel")?.optString("name")?.takeIf { it.isNotBlank() }
         val runtime = show.optInt("runtime", 0).takeIf { it > 0 }
             ?: show.optInt("averageRuntime", 0).takeIf { it > 0 }
+        val poster = show.optJSONObject("image")?.let { image ->
+            image.optString("original").ifBlank { image.optString("medium") }.takeIf { it.isNotBlank() }
+        }
         return MediaInfoData(
             overview = overview,
             genres = genres,
@@ -463,6 +490,7 @@ object MediaInfo {
             status = localizeStatus(show.optString("status")),
             runtimeMinutes = runtime,
             studio = studio,
+            poster = poster,
         )
     }
 
@@ -514,6 +542,16 @@ object MediaInfo {
     }
 
     private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
+    private val TRAILING_YEAR = Regex("\\s*[(\\[]\\d{4}[)\\]]\\s*$")
+    private val TRAILING_VARIANT = Regex("\\s+(?:Season\\s+\\d+|Special\\s+Edition)\\s*$", RegexOption.IGNORE_CASE)
+
+    internal fun cleanSearchTitle(raw: String): String {
+        val trimmed = raw.trim()
+        return trimmed.replace(TRAILING_YEAR, "").trim()
+            .replace(TRAILING_VARIANT, "").trim()
+            .ifEmpty { trimmed }
+    }
 
     private val NON_ALNUM = Regex("[^a-z0-9]+")
     private val STOP_WORDS = setOf(

@@ -53,6 +53,7 @@ data class EpisodeItem(
     val labels: List<String> = emptyList(),
     val upcoming: Boolean = false,
     val languages: List<EpisodeLanguage> = emptyList(),
+    val releaseAtMs: Long? = null,
 )
 
 @Immutable

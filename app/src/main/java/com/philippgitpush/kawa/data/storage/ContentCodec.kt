@@ -152,6 +152,7 @@ internal object ContentCodec {
                 put("providers", JSONArray(ep.providers))
                 put("labels", JSONArray(ep.labels))
                 put("upcoming", ep.upcoming)
+                ep.releaseAtMs?.let { put("releaseAtMs", it) }
                 put("languages", JSONArray().apply {
                     ep.languages.forEach { language ->
                         put(JSONObject().apply {
@@ -188,6 +189,7 @@ internal object ContentCodec {
                         (0 until labels.length()).mapNotNull { labels.optString(it).takeIf(String::isNotBlank) }
                     }.orEmpty(),
                     upcoming = o.optBoolean("upcoming"),
+                    releaseAtMs = o.optLong("releaseAtMs", 0L).takeIf { it > 0 },
                     languages = o.optJSONArray("languages")?.let { languages ->
                         (0 until languages.length()).mapNotNull { index ->
                             val language = languages.optJSONObject(index) ?: return@mapNotNull null

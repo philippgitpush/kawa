@@ -471,6 +471,7 @@ object Net {
         fields: Map<String, String>,
         referer: String? = null,
         headers: Map<String, String> = emptyMap(),
+        httpClient: OkHttpClient = client,
     ): Response = withContext(Dispatchers.IO) {
         val form = FormBody.Builder()
         for ((k, v) in fields) form.add(k, v)
@@ -483,7 +484,7 @@ object Net {
             .apply { for ((k, v) in headers) sanitizeHeaderName(k)?.let { header(it, sanitizeHeaderValue(v)) } }
             .post(form.build())
             .build()
-        withTlsFallback(client) { c -> c.newCall(req).awaitResponse() }
+        withTlsFallback(httpClient) { c -> c.newCall(req).awaitResponse() }
     }
 
     suspend fun postJson(

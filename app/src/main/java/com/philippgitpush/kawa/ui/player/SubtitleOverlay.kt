@@ -1,6 +1,7 @@
 package com.philippgitpush.kawa.ui
 
 import android.os.Handler
+import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.border
@@ -28,7 +29,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
+import androidx.media3.common.text.CueGroup
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
 import com.philippgitpush.kawa.data.SubtitleLine
 import com.philippgitpush.kawa.data.t
 import androidx.compose.runtime.LaunchedEffect
@@ -76,6 +79,34 @@ internal fun SubtitleOverlay(exo: ExoPlayer, lines: List<SubtitleLine>, delaySec
         }
     }
 
+    CaptionText(caption)
+}
+
+@Composable
+internal fun PlayerSubtitleOverlay(exo: ExoPlayer, playerViewRef: Array<PlayerView?>) {
+    var caption by remember(exo) { mutableStateOf("") }
+    DisposableEffect(exo, playerViewRef) {
+        val listener = object : Player.Listener {
+            override fun onCues(cueGroup: CueGroup) {
+                val cues = cueGroup.cues
+                // Let Media3 place bitmap cues, including any text in the same group.
+                val native = cues.any { it.bitmap != null }
+                playerViewRef[0]?.subtitleView?.visibility = if (native) View.VISIBLE else View.INVISIBLE
+                caption = if (native) "" else cues.mapNotNull { it.text }.joinToString("\n")
+            }
+        }
+        exo.addListener(listener)
+        listener.onCues(exo.currentCues)
+        onDispose {
+            exo.removeListener(listener)
+            playerViewRef[0]?.subtitleView?.visibility = View.INVISIBLE
+        }
+    }
+    CaptionText(caption)
+}
+
+@Composable
+private fun CaptionText(caption: String) {
     if (caption.isBlank()) return
     Box(
         modifier = Modifier.fillMaxSize().padding(bottom = 32.dp),

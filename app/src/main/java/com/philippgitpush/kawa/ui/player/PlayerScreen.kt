@@ -54,7 +54,9 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.philippgitpush.kawa.data.CaptchaBroker
@@ -83,6 +85,9 @@ import com.philippgitpush.kawa.data.OnlineSubtitles
 import com.philippgitpush.kawa.data.SubtitleLine
 import com.philippgitpush.kawa.data.pickPreferredServer
 import com.philippgitpush.kawa.data.progressKey
+import com.philippgitpush.kawa.data.preferredSubtitle
+import com.philippgitpush.kawa.data.subtitleLanguageCode
+import com.philippgitpush.kawa.data.subtitleMimeType
 import com.philippgitpush.kawa.data.runCatchingSafe
 import com.philippgitpush.kawa.data.t
 import kotlinx.coroutines.Dispatchers
@@ -117,6 +122,10 @@ fun PlayerScreen(
     onBack: () -> Unit,
     onBackToOverview: () -> Unit,
 ) {
+    if (route.episode?.upcoming == true) {
+        LaunchedEffect(route) { onBack() }
+        return
+    }
     val context = LocalContext.current
     val portrait = isHandheldPortrait()
     SkipIntroPrefs.load()
@@ -153,7 +162,15 @@ fun PlayerScreen(
     var trackState by remember { mutableStateOf<Tracks?>(null) }
     var textDisabled by remember { mutableStateOf(true) }
     val subtitleLanguages = remember { Store.subtitleLanguages }
+    val subtitlesByDefault = remember { Store.subtitlesByDefault }
     val subtitleKey = remember(route.media, currentSeasonId, currentEpisode) { Any() }
+    val visibleTextTracks = remember(trackState, subtitleLanguages) {
+        collectTracks(trackState, C.TRACK_TYPE_TEXT).filter { choice ->
+            val code = subtitleLanguageCode(choice.language, choice.label)
+            code != null && code in subtitleLanguages
+        }
+    }
+    var autoSubtitleApplied by remember(subtitleKey, currentServer) { mutableStateOf(false) }
     var onlineTracks by remember(subtitleKey) { mutableStateOf(emptyList<OnlineSubtitle>()) }
     var onlineChoice by remember(subtitleKey) { mutableStateOf<OnlineSubtitle?>(null) }
     var captions by remember(subtitleKey) { mutableStateOf(emptyList<SubtitleLine>()) }
@@ -341,7 +358,7 @@ fun PlayerScreen(
 
     suspend fun loadEpisodesFor(seasonId: String): List<EpisodeItem> {
         val key = route.media.sourceId + "|" + seasonId
-        UiCache.episodes[key]?.let { return it }
+        UiCache.cachedEpisodes(key)?.let { return it }
         val persisted = withContext(Dispatchers.IO) {
             ContentCache.loadEpisodes(route.media.sourceId, seasonId)
         }
@@ -549,7 +566,7 @@ fun PlayerScreen(
         if (direction > 0 && (curSeasonNumber == 0 || source.isExtrasSeason(curSid, currentSeason?.label))) {
             return null
         }
-        val curEpisodes = loadEpisodesFor(curSid)
+        val curEpisodes = loadEpisodesFor(curSid).filterNot { it.upcoming }
         val currentIdx = curEpisodes.indexOfFirst { it.id == ep.id }.let { idx ->
             if (idx >= 0) idx else curEpisodes.indexOfFirst { it.number == ep.number }
         }
@@ -574,7 +591,7 @@ fun PlayerScreen(
         while (i in seasons.indices) {
             val season = seasons[i]
             if (isRegularSeason(season.number, season.number != 0 && source.isExtrasSeason(season.id, season.label))) {
-                val eps = loadEpisodesFor(season.id)
+                val eps = loadEpisodesFor(season.id).filterNot { it.upcoming }
                 if (eps.isNotEmpty()) {
                     val target = if (direction > 0) eps.first() else eps.last()
                     return EpisodeTarget(target, season.id, season.number)
@@ -593,28 +610,29 @@ fun PlayerScreen(
                 .setDefaultRequestProperties(headers)
             val builder = MediaItem.Builder().setMediaId(playbackId()).setUri(stream.url)
             if (stream.isHls) builder.setMimeType("application/x-mpegURL")
-            if (stream.subtitles.isNotEmpty()) {
-                val subs = stream.subtitles.map { sub ->
-                    val mime = when {
-                        sub.url.contains(".vtt", true) -> "text/vtt"
-                        sub.url.contains(".srt", true) -> "application/x-subrip"
-                        else -> "text/vtt"
-                    }
-                    MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
-                        .setMimeType(mime)
-                        .setLanguage(sub.language ?: "de")
-                        .setLabel(sub.label)
-                        .build()
-                }
-                builder.setSubtitleConfigurations(subs)
+            val subtitleConfigs = stream.subtitles.mapNotNull { sub ->
+                val code = subtitleLanguageCode(sub.language, sub.label)
+                if (code == null || code !in subtitleLanguages) return@mapNotNull null
+                MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
+                    .setMimeType(subtitleMimeType(sub.url))
+                    .setLanguage(code)
+                    .setLabel(sub.label)
+                    .build()
             }
             val item = builder.build()
-            val mediaSource = if (stream.isHls) {
+            val mainSource = if (stream.isHls) {
                 HlsMediaSource.Factory(dsf)
                     .setAllowChunklessPreparation(true)
                     .createMediaSource(item)
             } else {
                 ProgressiveMediaSource.Factory(dsf).createMediaSource(item)
+            }
+            val mediaSource = if (subtitleConfigs.isEmpty()) {
+                mainSource
+            } else {
+                val singleFactory = SingleSampleMediaSource.Factory(dsf)
+                val subtitles = subtitleConfigs.map { singleFactory.createMediaSource(it, C.TIME_UNSET) }
+                MergingMediaSource(mainSource, *subtitles.toTypedArray())
             }
             // Reused decoders can retain the previous stream's output dimensions.
             if (exo.playbackState != Player.STATE_IDLE) exo.stop()
@@ -721,6 +739,7 @@ fun PlayerScreen(
     }
 
     fun startEpisode(target: EpisodeTarget) {
+        if (target.episode.upcoming) return
         if (nextLoading) return
         nextLoading = true
         clearOverlays(resetSkipDismissed = true)
@@ -1147,13 +1166,9 @@ fun PlayerScreen(
 
     // Hide the controls after a period without any remote input. Focusing a control does not
     // count as activity by itself: on TV focus always sits on a control while controls are open.
-    LaunchedEffect(controlsVisible, menuOpen, phase, scrubbing) {
+    LaunchedEffect(controlsVisible, menuOpen, phase, scrubbing, ui.isPlaying) {
         if (!controlsVisible || menuOpen || phase !is Phase.Ready || scrubbing) return@LaunchedEffect
-        while (true) {
-            if (!ui.isPlaying) {
-                delay(250)
-                continue
-            }
+        while (ui.isPlaying) {
             val remaining = 4500L - (System.currentTimeMillis() - lastInteraction[0])
             if (remaining <= 0L) {
                 controlsVisible = false
@@ -1163,12 +1178,26 @@ fun PlayerScreen(
                 }
                 break
             }
-            delay(minOf(remaining, 250L))
+            delay(remaining)
         }
     }
 
     LaunchedEffect(controlsVisible, menuOpen, upNextVisible, nextLoading) {
         if (!controlsVisible || menuOpen || upNextVisible || nextLoading) controlsFocused = false
+    }
+
+    LaunchedEffect(phase, currentServer, visibleTextTracks, onlineTracks, subtitlesByDefault) {
+        if (!subtitlesByDefault || autoSubtitleApplied || phase !is Phase.Ready) return@LaunchedEffect
+        val language = I18n.effectiveLanguage
+        val track = visibleTextTracks.preferredSubtitle(language) { subtitleLanguageCode(it.language, it.label) }
+        if (track != null) {
+            selectText(track)
+        } else {
+            val pick = onlineTracks.preferredSubtitle(language) { it.language } ?: return@LaunchedEffect
+            selectText(null)
+            onlineChoice = pick
+        }
+        autoSubtitleApplied = true
     }
 
     LaunchedEffect(phase) {
@@ -1545,8 +1574,12 @@ fun PlayerScreen(
             .focusable(enabled = rootFocusEnabled),
     ) {
         PlayerSurface(exo = exo, playerViewRef = playerViewRef)
-        if (phase is Phase.Ready && captions.isNotEmpty()) {
-            SubtitleOverlay(exo, captions, subtitleDelay)
+        if (phase is Phase.Ready) {
+            if (onlineChoice != null) {
+                SubtitleOverlay(exo, captions, subtitleDelay)
+            } else if (!textDisabled) {
+                PlayerSubtitleOverlay(exo, playerViewRef)
+            }
         }
 
         when (val p = phase) {
@@ -1574,7 +1607,6 @@ fun PlayerScreen(
                         .groupBy { it.languageLabel }
                 }
                 val audioTracks = remember(trackState) { collectTracks(trackState, C.TRACK_TYPE_AUDIO) }
-                val textTracks = remember(trackState) { collectTracks(trackState, C.TRACK_TYPE_TEXT) }
                 if (nextLoading) {
                     Box(
                         Modifier.align(Alignment.Center)
@@ -1607,10 +1639,10 @@ fun PlayerScreen(
                     val selectedAudioLabel = remember(audioTracks) {
                         audioTracks.firstOrNull { it.selected }?.label
                     }
-                    val hasTextTracks = textTracks.isNotEmpty() || onlineTracks.isNotEmpty()
+                    val hasTextTracks = visibleTextTracks.isNotEmpty() || onlineTracks.isNotEmpty()
                     val selectedTextLabel =
-                        onlineChoice?.language?.uppercase() ?: remember(textTracks, textDisabled) {
-                            if (!textDisabled) textTracks.firstOrNull { it.selected }?.label else null
+                        onlineChoice?.language?.uppercase() ?: remember(visibleTextTracks, textDisabled) {
+                            if (!textDisabled) visibleTextTracks.firstOrNull { it.selected }?.label else null
                         }
                     val server = currentServer
                     val actions =
@@ -1736,13 +1768,14 @@ fun PlayerScreen(
                 if (menuOpen) {
                     val menuEntries =
                         remember(
-                            currentServers, currentServer, trackState, textDisabled, I18n.effectiveLanguage,
-                            subtitleKey, onlineChoice, onlineTracks, subtitleStatus
+                            currentServers, currentServer, trackState, visibleTextTracks, textDisabled,
+                            I18n.effectiveLanguage, subtitleKey, onlineChoice, onlineTracks, subtitleStatus
                         ) {
                             buildMenuEntries(
                                 servers = currentServers,
                                 currentServer = currentServer,
                                 trackState = trackState,
+                                textTracks = visibleTextTracks,
                                 textDisabled = textDisabled,
                                 languages = languageOptions.keys,
                                 onSelectLanguage = { label ->
@@ -1760,6 +1793,7 @@ fun PlayerScreen(
                                     closeMenu()
                                 },
                                 onSelectText = { choice ->
+                                    autoSubtitleApplied = true
                                     onlineChoice = null
                                     captions = emptyList()
                                     if (onlineTracks.isNotEmpty()) subtitleStatus = null
@@ -1771,6 +1805,7 @@ fun PlayerScreen(
                                 onlineChoice = onlineChoice,
                                 subtitleStatus = subtitleStatus,
                                 onSelectOnline = { track ->
+                                    autoSubtitleApplied = true
                                     if (onlineChoice != track) {
                                         selectText(null)
                                         captions = emptyList()
@@ -1823,6 +1858,7 @@ private fun PlayerSurface(exo: ExoPlayer, playerViewRef: Array<PlayerView?>) {
         factory = { ctx ->
             PlayerView(ctx).apply {
                 playerViewRef[0] = this
+                subtitleView?.visibility = android.view.View.INVISIBLE
                 useController = false
                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 player = exo

@@ -41,6 +41,16 @@ object UiCache {
     val episodeThumbs = HashMap<String, Map<Int, String>>()
     val details = HashMap<String, MediaDetails>()
 
+    fun cachedEpisodes(key: String): List<EpisodeItem>? {
+        val cached = episodes[key] ?: return null
+        val now = System.currentTimeMillis()
+        if (cached.any { ep -> ep.releaseAtMs?.let { it <= now } == true }) {
+            episodes.remove(key)
+            return null
+        }
+        return cached
+    }
+
     fun clear() {
         feeds.clear()
         genres.clear()

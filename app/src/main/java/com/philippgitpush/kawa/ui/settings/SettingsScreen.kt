@@ -58,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
@@ -95,6 +96,7 @@ import com.philippgitpush.kawa.data.ServerCache
 import com.philippgitpush.kawa.data.AppUpdater
 import com.philippgitpush.kawa.data.KawaUpdate
 import com.philippgitpush.kawa.data.SkipIntroPrefs
+import coil3.compose.AsyncImage
 import com.philippgitpush.kawa.data.Source
 import com.philippgitpush.kawa.data.SourceRepositories
 import com.philippgitpush.kawa.data.Sources
@@ -333,13 +335,13 @@ fun SettingsScreen(
         buildSourcesFocusLayout(repoCount, sourceCount)
     }
 
-    generalController.itemIndices = remember { listOf(3, 4, 5, 6, 8, 9) }
+    generalController.itemIndices = remember { listOf(3, 4, 5, 6, 7, 9, 10) }
     sourcesController.itemIndices = sourceItemIndices
     advancedController.itemIndices = AdvancedSetting.actionIndices
     val generalCells = remember(columns) {
         targetCells(
             generalController,
-            computeGridCells(total = 11, fullWidth = setOf(0, 1, 2, 7, 10), columns = columns)
+            computeGridCells(total = 12, fullWidth = setOf(0, 1, 2, 8, 11), columns = columns)
         )
     }
     val advancedCells = remember(columns) {
@@ -656,6 +658,7 @@ fun SettingsScreen(
     var showLanguagePicker by remember { mutableStateOf(false) }
     var showSubtitlePicker by remember { mutableStateOf(false) }
     var subtitleLanguages by remember { mutableStateOf(Store.subtitleLanguages) }
+    var subtitlesByDefault by remember { mutableStateOf(Store.subtitlesByDefault) }
     var forcedUpdate by remember { mutableStateOf<KawaUpdate?>(null) }
     val languageLabel = when (I18n.selected) {
         AppLanguage.SYSTEM -> "${t("settings.language.system")} (${systemLanguageName()})"
@@ -916,20 +919,6 @@ fun SettingsScreen(
                                 }
                                 item {
                                     SettingsActionRow(
-                                        title = t("settings.dns_server"),
-                                        subtitle = dnsPreset.name,
-                                        icon = KawaIcons.World,
-                                        selector = true,
-                                        onClick = { showDnsPicker = true },
-                                        modifier = contentRowModifier(generalController, 2, generalCells),
-                                        focusRequester = generalController.requester(2),
-                                        onFocusChanged = { focused ->
-                                            onRowFocusChanged(generalController, 2, focused)
-                                        },
-                                    )
-                                }
-                                item {
-                                    SettingsActionRow(
                                         title = t("settings.subtitles"),
                                         subtitle = subtitleLanguages.sorted().joinToString { code ->
                                             subtitleLanguageName(code, Locale.forLanguageTag(I18n.effectiveLanguage))
@@ -938,14 +927,46 @@ fun SettingsScreen(
                                         icon = KawaIcons.Language,
                                         selector = true,
                                         onClick = { showSubtitlePicker = true },
-                                        modifier = contentRowModifier(generalController, 3, generalCells)
+                                        modifier = contentRowModifier(generalController, 2, generalCells)
                                             .semantics(mergeDescendants = true) {
                                                 role = Role.Button
                                                 onClick { showSubtitlePicker = true; true }
                                             },
+                                        focusRequester = generalController.requester(2),
+                                        onFocusChanged = { focused ->
+                                            onRowFocusChanged(generalController, 2, focused)
+                                        },
+                                    )
+                                }
+                                item {
+                                    SettingsActionRow(
+                                        title = t("settings.subtitles_by_default"),
+                                        subtitle = t("settings.subtitles_by_default_subtitle"),
+                                        icon = KawaIcons.Subtitles,
+                                        checked = subtitlesByDefault,
+                                        onClick = {
+                                            val next = !subtitlesByDefault
+                                            Store.subtitlesByDefault = next
+                                            subtitlesByDefault = next
+                                        },
+                                        modifier = contentRowModifier(generalController, 3, generalCells),
                                         focusRequester = generalController.requester(3),
                                         onFocusChanged = { focused ->
                                             onRowFocusChanged(generalController, 3, focused)
+                                        },
+                                    )
+                                }
+                                item {
+                                    SettingsActionRow(
+                                        title = t("settings.dns_server"),
+                                        subtitle = dnsPreset.name,
+                                        icon = KawaIcons.World,
+                                        selector = true,
+                                        onClick = { showDnsPicker = true },
+                                        modifier = contentRowModifier(generalController, 4, generalCells),
+                                        focusRequester = generalController.requester(4),
+                                        onFocusChanged = { focused ->
+                                            onRowFocusChanged(generalController, 4, focused)
                                         },
                                     )
                                 }
@@ -961,10 +982,10 @@ fun SettingsScreen(
                                         subtitle = t("settings.reset_continue_subtitle"),
                                         icon = KawaIcons.RewindBackward10,
                                         onClick = { pendingConfirm = ConfirmAction.RESET_PROGRESS },
-                                        modifier = contentRowModifier(generalController, 4, generalCells),
-                                        focusRequester = generalController.requester(4),
+                                        modifier = contentRowModifier(generalController, 5, generalCells),
+                                        focusRequester = generalController.requester(5),
                                         onFocusChanged = { focused ->
-                                            onRowFocusChanged(generalController, 4, focused)
+                                            onRowFocusChanged(generalController, 5, focused)
                                         },
                                     )
                                 }
@@ -974,10 +995,10 @@ fun SettingsScreen(
                                         subtitle = t("settings.clear_cache_subtitle"),
                                         icon = KawaIcons.Database,
                                         onClick = { pendingConfirm = ConfirmAction.CLEAR_CACHE },
-                                        modifier = contentRowModifier(generalController, 5, generalCells),
-                                        focusRequester = generalController.requester(5),
+                                        modifier = contentRowModifier(generalController, 6, generalCells),
+                                        focusRequester = generalController.requester(6),
                                         onFocusChanged = { focused ->
-                                            onRowFocusChanged(generalController, 5, focused)
+                                            onRowFocusChanged(generalController, 6, focused)
                                         },
                                     )
                                 }
@@ -1158,9 +1179,13 @@ fun SettingsScreen(
                                         SourceSelectRow(
                                             source = source,
                                             enabled = Sources.isEnabled(source.id),
-                                            onToggle = {
-                                                val nextEnabled = !Sources.isEnabled(source.id)
-                                                Sources.setEnabled(source.id, nextEnabled)
+                                            onClick = {
+                                                val minimum = source.requiredUpdate
+                                                if (minimum != null) {
+                                                    showRepoToast(t("settings.source_update_hint", minimum))
+                                                } else {
+                                                    Sources.setEnabled(source.id, !Sources.isEnabled(source.id))
+                                                }
                                             },
                                             modifier = contentRowModifier(sourcesController, target, sourceCells),
                                             focusRequester = sourcesController.requester(target),
@@ -1595,13 +1620,13 @@ private fun SettingsToggle(checked: Boolean, focused: Boolean) {
 private fun SourceSelectRow(
     source: Source,
     enabled: Boolean,
-    onToggle: () -> Unit,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester? = null,
     onFocusChanged: (Boolean) -> Unit = {},
 ) {
     TvClickable(
-        onClick = onToggle,
+        onClick = onClick,
         modifier = modifier.fillMaxWidth(),
         focusRequester = focusRequester,
         onFocusChanged = onFocusChanged,
@@ -1621,12 +1646,7 @@ private fun SourceSelectRow(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SourceAvatar(
-                sourceId = source.id,
-                label = source.displayName,
-                size = 40.dp,
-                dimmed = !enabled,
-            )
+            SettingsSourceAvatar(source, dimmed = !enabled)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -1645,8 +1665,46 @@ private fun SourceSelectRow(
                 )
             }
             Spacer(Modifier.width(12.dp))
-            SettingsToggle(checked = enabled, focused = focused)
+            val minimum = source.requiredUpdate
+            if (minimum != null) {
+                Text(
+                    text = t("settings.source_update_required", minimum),
+                    color = colors.accent,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier
+                        .background(colors.accent.copy(alpha = 0.12f), RoundedCornerShape(50))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+            } else {
+                SettingsToggle(checked = enabled, focused = focused)
+            }
         }
+    }
+}
+
+@Composable
+private fun SettingsSourceAvatar(source: Source, dimmed: Boolean) {
+    // Locked sources may be absent from the ID lookup used by SourceAvatar.
+    val icon = source.icon.takeIf { source.requiredUpdate != null }
+    val context = LocalContext.current
+    val model = remember(icon, context) {
+        when {
+            icon == null -> null
+            icon.contains("://") || icon.startsWith("data:") -> icon
+            else -> context.resources.getIdentifier(
+                icon.removePrefix("drawable:"), "drawable", context.packageName,
+            ).takeIf { it != 0 }
+        }
+    }
+    if (model == null) {
+        SourceAvatar(source.id, source.displayName, 40.dp, dimmed = dimmed)
+    } else {
+        AsyncImage(
+            model = model,
+            contentDescription = source.displayName,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(40.dp).clip(RoundedCornerShape(26)).alpha(0.4f),
+        )
     }
 }
 

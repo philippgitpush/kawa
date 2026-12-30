@@ -12,7 +12,7 @@ object ContentCache {
     private const val TTL_MEDIA_LIST_MS = 6L * 60 * 60 * 1000
 
     private fun detailsKey(sourceId: String, mediaId: String) = "details|$sourceId|$mediaId"
-    private fun episodesKey(sourceId: String, seasonId: String) = "episodes-v3|$sourceId|$seasonId"
+    private fun episodesKey(sourceId: String, seasonId: String) = "episodes-v4|$sourceId|$seasonId"
     private fun genresKey(sourceId: String) = "genres|$sourceId"
     private fun mediaListKey(sourceId: String, requestKey: String) = "list|$sourceId|$requestKey"
 
@@ -27,12 +27,16 @@ object ContentCache {
 
     fun loadEpisodes(sourceId: String, seasonId: String): List<EpisodeItem>? {
         val raw = Store.loadMeta(episodesKey(sourceId, seasonId), TTL_EPISODES_MS) ?: return null
-        return runCatching { ContentCodec.decodeEpisodes(raw) }.getOrNull()?.takeIf { it.isNotEmpty() }
+        val episodes = runCatching { ContentCodec.decodeEpisodes(raw) }.getOrNull() ?: return null
+        val now = System.currentTimeMillis()
+        return episodes.takeIf { it.isNotEmpty() && it.none { ep -> (ep.releaseAtMs ?: Long.MAX_VALUE) <= now } }
     }
 
     fun saveEpisodes(sourceId: String, seasonId: String, episodes: List<EpisodeItem>) {
         if (episodes.isEmpty()) return
-        Store.saveMetaAsync(episodesKey(sourceId, seasonId)) { ContentCodec.encodeEpisodes(episodes) }
+        Store.saveMetaAsync(episodesKey(sourceId, seasonId)) {
+            ContentCodec.encodeEpisodes(episodes)
+        }
     }
 
     fun loadGenres(sourceId: String): List<GenreRef>? {

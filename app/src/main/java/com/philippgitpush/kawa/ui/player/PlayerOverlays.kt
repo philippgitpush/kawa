@@ -125,6 +125,7 @@ internal fun buildMenuEntries(
     servers: List<com.philippgitpush.kawa.data.StreamServer>,
     currentServer: com.philippgitpush.kawa.data.StreamServer,
     trackState: Tracks?,
+    textTracks: List<TrackChoice>,
     textDisabled: Boolean,
     languages: Set<String>,
     onSelectLanguage: (String) -> Unit,
@@ -174,7 +175,7 @@ internal fun buildMenuEntries(
             add(MenuEntry("lang_$label", label, selected = selected, onClick = { onSelectLanguage(label) }))
         }
     }
-    val text = collectTracks(trackState, C.TRACK_TYPE_TEXT)
+    val text = textTracks
     if (text.isNotEmpty() || onlineTracks.isNotEmpty()) {
         add(MenuEntry("h_sub", t("common.subtitles"), header = true))
         val anySelected = onlineChoice != null || (text.any { it.selected } && !textDisabled)

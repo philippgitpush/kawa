@@ -54,6 +54,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.philippgitpush.kawa.data.ContentCache
+import com.philippgitpush.kawa.data.CoverFormat
 import com.philippgitpush.kawa.data.ErrorReports
 import com.philippgitpush.kawa.data.EpisodeArt
 import com.philippgitpush.kawa.data.EpisodeItem
@@ -63,6 +64,7 @@ import com.philippgitpush.kawa.data.MediaSummary
 import com.philippgitpush.kawa.data.ProgressEntry
 import com.philippgitpush.kawa.data.ServerCache
 import com.philippgitpush.kawa.data.Source
+import com.philippgitpush.kawa.data.Sources
 import com.philippgitpush.kawa.data.Store
 import com.philippgitpush.kawa.data.StreamServer
 import com.philippgitpush.kawa.data.isGermanLanguageLabel
@@ -72,6 +74,7 @@ import com.philippgitpush.kawa.data.runCatchingSafe
 import com.philippgitpush.kawa.data.t
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -204,8 +207,10 @@ fun DetailScreen(
         val title = d.summary.title.ifBlank { item.title }
         if (enrichedTitle == title) return@LaunchedEffect
         val overviewLength = d.overview?.trim()?.length ?: 0
+        val caps = Sources.capabilities(item.sourceId)
+        val preferPoster = caps.metadataPoster && caps.coverFormat == CoverFormat.PORTRAIT
         val needs = overviewLength < 200 || d.genres.isEmpty() || d.year.isNullOrBlank() ||
-                d.trailerUrl.isNullOrBlank()
+                d.trailerUrl.isNullOrBlank() || preferPoster
         if (!needs) {
             enrichedTitle = title
             return@LaunchedEffect
@@ -214,7 +219,7 @@ fun DetailScreen(
         enrichedTitle = title
         if (info == null) return@LaunchedEffect
         val latest = details ?: d
-        val merged = MediaInfo.merge(latest, info)
+        val merged = MediaInfo.merge(latest, info, preferPoster = preferPoster)
         if (merged != latest) {
             details = merged
             UiCache.details[cacheKey] = merged
@@ -255,7 +260,8 @@ fun DetailScreen(
         }
         episodesLoading = true
         episodesError = null
-        val cached = UiCache.episodes[key]
+        val loadStartedAt = System.currentTimeMillis()
+        val cached = UiCache.cachedEpisodes(key)
         if (cached != null && episodesReload == 0) {
             episodes = cached
             episodesSeasonId = seasonId
@@ -292,6 +298,12 @@ fun DetailScreen(
                 episodesLoading = false
             }
         }
+
+        // Don't repeatedly reload if the source still reports a past release.
+        val nextRelease = episodes.asSequence().mapNotNull { it.releaseAtMs }
+            .filter { it > loadStartedAt }.minOrNull() ?: return@LaunchedEffect
+        delay(nextRelease - System.currentTimeMillis())
+        episodesReload++
     }
 
     LaunchedEffect(episodes, selectedSeasonId, details) {
@@ -565,7 +577,7 @@ fun DetailScreen(
 
     suspend fun loadSeasonEpisodes(seasonId: String): List<EpisodeItem> {
         val key = item.sourceId + "|" + seasonId
-        UiCache.episodes[key]?.let { return it }
+        UiCache.cachedEpisodes(key)?.let { return it }
         val persisted = withContext(Dispatchers.IO) { ContentCache.loadEpisodes(item.sourceId, seasonId) }
         if (persisted != null && persisted.isNotEmpty()) {
             UiCache.episodes[key] = persisted
@@ -658,7 +670,7 @@ fun DetailScreen(
                         }
                     }
                 }
-                val next = nextEpisode ?: return@launch
+                val next = nextEpisode?.takeUnless { it.upcoming } ?: return@launch
                 val nextSeason = nextSeasonId ?: return@launch
                 val nextKey = progressKey(item.sourceId, item.id, nextSeasonNumber, next.number)
                 val nextFile = Store.frameFile(Store.activeProfileId, nextKey)
@@ -727,6 +739,7 @@ fun DetailScreen(
     }
 
     fun openPlayer(ep: EpisodeItem?, servers: List<StreamServer>, server: StreamServer) {
+        if (ep?.upcoming == true) return
         Store.lastProvider = server.provider.substringBefore(" (").trim()
         Store.lastLanguageKind = server.languageKind
         Store.lastLanguageLabel = server.languageLabel
@@ -764,6 +777,7 @@ fun DetailScreen(
     }
 
     fun openSheet(ep: EpisodeItem?) {
+        if (ep?.upcoming == true) return
         sheetEpisode = ep
         sheetOpen = true
         sheetServers = emptyList()
@@ -799,6 +813,7 @@ fun DetailScreen(
     }
 
     fun playDirect(ep: EpisodeItem?) {
+        if (ep?.upcoming == true) return
         val lookupKey = ep?.id ?: item.id
         // Ignore repeated OK presses while the same lookup is already in flight.
         if (directBusyKey == lookupKey) return
@@ -922,6 +937,7 @@ fun DetailScreen(
                                 expanded = infoFocused,
                                 portrait = portrait,
                                 handheld = handheld,
+                                landscapeCover = isLandscapeCover(item.sourceId),
                             )
                         }
                         Spacer(Modifier.height(24.dp))

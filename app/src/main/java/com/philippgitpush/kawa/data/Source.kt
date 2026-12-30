@@ -6,6 +6,7 @@ interface Source {
     val defaultKind: MediaKind
     val baseUrl: String
     val version: String get() = "1.0.0"
+    val requiredUpdate: String? get() = null
     val language: String? get() = null
     val colorInt: Int? get() = null
     val icon: String? get() = null
@@ -44,21 +45,22 @@ object Sources {
     val revision: Int
         get() = SourceRepositories.revision.value
 
-    fun byId(id: String?): Source? = SourceRepositories.byId(id)
+    fun byId(id: String?): Source? = SourceRepositories.byId(id)?.takeIf { it.requiredUpdate == null }
 
     /** Sources the user has enabled in Settings. */
     val enabled: List<Source>
-        get() = all.filter { Store.isSourceEnabled(it.id) }
+        get() = all.filter { it.requiredUpdate == null && Store.isSourceEnabled(it.id) }
 
-    fun isEnabled(sourceId: String): Boolean = Store.isSourceEnabled(sourceId)
+    fun isEnabled(sourceId: String): Boolean = byId(sourceId) != null && Store.isSourceEnabled(sourceId)
 
     fun setEnabled(sourceId: String, enabled: Boolean): Boolean {
+        if (byId(sourceId) == null) return false
         val changed = Store.setSourceEnabled(sourceId, enabled)
         if (changed) SourceRepositories.notifySourcesChanged()
         return changed
     }
 
-    fun first(): Source? = enabled.firstOrNull() ?: all.firstOrNull()
+    fun first(): Source? = enabled.firstOrNull() ?: all.firstOrNull { it.requiredUpdate == null }
 
     fun defaultId(): String = enabled.firstOrNull()?.id ?: ""
 

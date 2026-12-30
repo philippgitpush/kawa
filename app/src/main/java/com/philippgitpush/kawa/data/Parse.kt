@@ -13,6 +13,9 @@ private fun baseUri(base: String): URI = synchronized(baseUriCache) {
     baseUriCache[base] ?: URI(base).also { baseUriCache[base] = it }
 }
 
+private val BACKGROUND_IMAGE_REGEX =
+    Regex("background-image\\s*:\\s*url\\(\\s*['\"]?([^'\")]+)['\"]?\\s*\\)", RegexOption.IGNORE_CASE)
+
 /** Display target width for posters in cards (wide enough for a ~150-170 dp card at TV density). */
 const val COVER_TARGET_WIDTH = 400
 
@@ -255,6 +258,7 @@ fun imageUrl(
     }
 
     fun processImg(img: Element) {
+        consider(img.attr("data-original"))
         consider(img.attr("src"))
         consider(img.attr("data-src"))
         considerSrcset(img.attr("srcset"))
@@ -268,6 +272,16 @@ fun imageUrl(
         }
     }
 
+    fun considerBackgroundImages(container: Element) {
+        fun styleOf(el: Element) {
+            if (!el.hasAttr("style")) return
+            val url = BACKGROUND_IMAGE_REGEX.find(el.attr("style"))?.groupValues?.getOrNull(1)
+            if (url != null) consider(url)
+        }
+        styleOf(container)
+        for (el in container.select("[style*=background-image]")) styleOf(el)
+    }
+
     fun processContainer(container: Element) {
         if (container.tagName() == "img") {
             processImg(container)
@@ -275,6 +289,7 @@ fun imageUrl(
             for (img in container.getElementsByTag("img")) processImg(img)
         }
         processSources(container)
+        considerBackgroundImages(container)
     }
 
     processContainer(element)

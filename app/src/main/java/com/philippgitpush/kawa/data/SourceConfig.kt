@@ -3,11 +3,15 @@ package com.philippgitpush.kawa.data
 import org.json.JSONArray
 import org.json.JSONObject
 
+enum class CoverFormat { PORTRAIT, LANDSCAPE }
+
 /** Optional capabilities that let the rest of the app stay source-agnostic. */
 data class SourceCapabilities(
     val episodeArt: Boolean = false,
     val shikimoriFallback: Boolean = false,
     val animeSkip: Boolean = false,
+    val metadataPoster: Boolean = false,
+    val coverFormat: CoverFormat = CoverFormat.PORTRAIT,
 )
 
 data class ImagePolicyConfig(
@@ -76,6 +80,7 @@ sealed interface IdRule {
     data class PathSegment(val marker: String) : IdRule
     data class LastSegment(val prefix: String) : IdRule
     data class FullPath(val requirePrefix: String? = null) : IdRule
+    data class RegexRule(val pattern: Regex, val replace: String) : IdRule
 }
 
 data class PreviousSiblingSpec(
@@ -177,6 +182,7 @@ data class RowConfig(
     val itemQueries: List<ItemQueryConfig>,
     val map: MediaMapConfig? = null,
     val enrich: CollectionEnrichConfig? = null,
+    val metadataPoster: Boolean = false,
     val request: RequestConfig? = null,
 )
 
@@ -194,6 +200,7 @@ data class JsonRowConfig(
     val itemsPath: String = "",
     val map: JsonMediaMapConfig,
     val take: Int? = null,
+    val excludeTitleRegex: Regex? = null,
 )
 
 data class HomeConfig(
@@ -255,6 +262,8 @@ data class GenreFilterConfig(
     val requireIdPrefix: String? = null,
 )
 
+data class GenreItemConfig(val id: String, val name: String)
+
 data class JsonGenresConfig(
     val arrayPath: String,
     val id: ValueSpec,
@@ -271,6 +280,7 @@ data class GenresConfig(
     val nameFallbackFromIdSlug: Boolean = false,
     val jsonStartRegex: String? = null,
     val json: JsonGenresConfig? = null,
+    val items: List<GenreItemConfig> = emptyList(),
 )
 
 data class JsonGenreConfig(
@@ -278,6 +288,8 @@ data class JsonGenreConfig(
     val arrayPath: String,
     val map: JsonMediaMapConfig,
     val hasMorePath: String? = null,
+    val totalCountPath: String? = null,
+    val pageSizePath: String? = null,
 )
 
 data class GenreConfig(
@@ -349,21 +361,51 @@ data class JsonSkipConfig(
     val contains: List<String> = emptyList(),
 )
 
+data class RequestSignConfig(
+    val name: String,
+    val algorithm: String = "hashAesCbcHex",
+    val parts: List<String>,
+    val separator: String = "|",
+    val hashIndex: Int? = null,
+    val keyHex: String,
+    val ivHex: String,
+)
+
 data class RequestStep(
     val request: RequestConfig,
     val whenTemplate: String? = null,
     val unlessTemplate: String? = null,
     val embeddedJson: Boolean = false,
     val extract: Map<String, ValueSpec> = emptyMap(),
+    val sign: List<RequestSignConfig> = emptyList(),
+)
+
+internal const val JSON_EPISODE_ID_TEMPLATE = "\${season.media}#\${season.number}#\${number}"
+
+data class EpisodeCountdownConfig(
+    val steps: List<RequestStep>,
+    val status: ValueSpec? = null,
+    val statusValue: String? = null,
+    val target: ValueSpec,
+)
+
+data class EpisodeScheduleConfig(
+    val nextId: ValueSpec,
+    val checkLatestIf: JsonSkipConfig,
+    val serverId: ValueSpec,
+    val widgetUrl: String,
+    val timestampRegex: Regex,
 )
 
 data class JsonEpisodesConfig(
+    val schedule: EpisodeScheduleConfig? = null,
     val steps: List<RequestStep>,
     val arrayPath: String,
     val number: ValueSpec,
     val title: ValueSpec? = null,
     val originalTitle: ValueSpec? = null,
-    val idTemplate: String = "\${season.media}#\${season.number}#\${number}",
+    val id: ValueSpec? = null,
+    val idTemplate: String = JSON_EPISODE_ID_TEMPLATE,
     val skipIf: JsonSkipConfig? = null,
     val titleFallbackPrefix: String = "Episode",
 )
@@ -376,6 +418,8 @@ data class EpisodesConfig(
     val href: List<ValueSpec>,
     val number: List<ValueSpec> = emptyList(),
     val numberFromPathRegex: String? = null,
+    val sortByNumber: Boolean = false,
+    val schedule: EpisodeCountdownConfig? = null,
     val title: List<ValueSpec> = emptyList(),
     val originalTitle: List<ValueSpec> = emptyList(),
     val providers: ValueSpec? = null,
@@ -487,11 +531,36 @@ data class TokenExchangeResolveConfig(
 
 data class HostHandlerConfig(val contains: String, val handler: String)
 
+data class JsonSubtitlesConfig(
+    val steps: List<RequestStep>,
+    val arrayPath: String = "$",
+    val url: ValueSpec,
+    val label: ValueSpec? = null,
+    val language: ValueSpec? = null,
+)
+
+data class JsonResolveSubtitlesConfig(
+    val steps: List<RequestStep> = emptyList(),
+    val arrayPath: String = "$",
+    val url: ValueSpec,
+    val label: ValueSpec? = null,
+    val language: ValueSpec? = null,
+)
+
+data class JsonResolveConfig(
+    val steps: List<RequestStep>,
+    val arrayPaths: List<String> = listOf("$"),
+    val playUrl: ValueSpec,
+    val headers: Map<String, String> = emptyMap(),
+    val subtitles: JsonResolveSubtitlesConfig? = null,
+) : ResolveConfig
+
 data class HosterResolveConfig(
     val referer: String? = null,
     val hostHandlers: List<HostHandlerConfig> = emptyList(),
     val webFallbackHosts: List<String> = emptyList(),
     val scrollToSelector: String? = null,
+    val subtitles: JsonSubtitlesConfig? = null,
 ) : ResolveConfig
 
 sealed interface ResolveConfig
@@ -500,6 +569,7 @@ data class SourceDefinition(
     val id: String,
     val name: String,
     val version: String,
+    val minAppVersion: String? = null,
     val kind: MediaKind,
     val baseUrl: String,
     val language: String?,
