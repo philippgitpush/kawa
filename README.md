@@ -74,3 +74,8 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 Source repositories are plain JSON files loaded at runtime. The format is documented in
 [SOURCE_REPOS.md](SOURCE_REPOS.md).
+
+## Third-party software and attributions
+
+Kawa's third-party asset attributions, dependency sources and applicable license texts are
+listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

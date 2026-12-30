@@ -87,7 +87,7 @@ internal fun RepoCard(
     val shape = RoundedCornerShape(10.dp)
     var cardFocused by remember { mutableStateOf(false) }
     val marquee = Modifier.basicMarquee(
-        iterations = if (cardFocused) Int.MAX_VALUE else 0,
+        iterations = if (isHandheld() || cardFocused) Int.MAX_VALUE else 0,
         repeatDelayMillis = 1400,
         initialDelayMillis = 600,
         velocity = 32.dp,

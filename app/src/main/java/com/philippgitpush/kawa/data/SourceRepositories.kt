@@ -28,29 +28,6 @@ data class SourceRepoStatus(
     val fetchedAt: Long? = null,
 )
 
-private data class RepoRecord(
-    val id: String,
-    val name: String,
-    val url: String,
-    val version: String?,
-    val updatedAt: String?,
-    val json: String?,
-    val sources: List<ConfigurableSource>,
-    val error: String? = null,
-    val fetchedAt: Long? = null,
-) {
-    fun status(): SourceRepoStatus = SourceRepoStatus(
-        id = id,
-        name = name,
-        url = url,
-        version = version,
-        updatedAt = updatedAt,
-        sources = sources.map { RepoSourceSummary(it.id, it.displayName, it.version, it.defaultKind) },
-        error = error,
-        fetchedAt = fetchedAt,
-    )
-}
-
 /**
  * Mihon-style source repository registry.
  *
@@ -74,6 +51,10 @@ object SourceRepositories {
     private var sourceSnapshot: List<Source> = emptyList()
 
     val revision = mutableStateOf(0)
+
+    internal fun notifySourcesChanged() {
+        revision.value = revision.value + 1
+    }
     val repoState = mutableStateOf<List<SourceRepoStatus>>(emptyList())
 
     val all: List<Source>
@@ -132,7 +113,7 @@ object SourceRepositories {
             val file = cacheFile(url)
             val cached = runCatching { file.takeIf { it.isFile }?.readText() }.getOrNull()
             if (cached != null) {
-                repos.add(attachFetched(parseRepo(cached, url), file.lastModified()))
+                repos.add(attachFetched(parseRepositoryManifest(cached, url), file.lastModified()))
             } else {
                 repos.add(
                     RepoRecord(
@@ -179,67 +160,6 @@ object SourceRepositories {
         writeFetchedTimes(map)
     }
 
-    private fun parseRepo(json: String, url: String): RepoRecord {
-        return try {
-            val root = JSONObject(json)
-            val schema = root.optInt("schemaVersion", 1)
-            if (schema != 1) {
-                return RepoRecord(
-                    id = "url:$url",
-                    name = url,
-                    url = url,
-                    version = null,
-                    updatedAt = null,
-                    json = null,
-                    sources = emptyList(),
-                    error = t("repo.unsupported_version", schema),
-                )
-            }
-            val repoId = root.optString("id", url)
-            val repoName = root.optString("name", repoId)
-            val version = root.optString("version", "").takeIf { it.isNotBlank() }
-            val updatedAt = root.optString("updatedAt", "").takeIf { it.isNotBlank() }
-            val parsed = ArrayList<ConfigurableSource>()
-            val errors = ArrayList<String>()
-            root.optJSONArray("sources")?.let { arr ->
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val sourceId = obj.optString("id", "?")
-                    runCatching { SourcePackageParser.parseSource(obj, repoId, url) }
-                        .onSuccess { parsed.add(ConfigurableSource(it)) }
-                        .onFailure {
-                            errors.add(
-                                "$sourceId: ${
-                                    it.message ?: t("repo.invalid_definition")
-                                }"
-                            )
-                        }
-                }
-            }
-            RepoRecord(
-                id = repoId,
-                name = repoName,
-                url = url,
-                version = version,
-                updatedAt = updatedAt,
-                json = json,
-                sources = parsed,
-                error = errors.takeIf { it.isNotEmpty() }?.joinToString("; "),
-            )
-        } catch (t: Throwable) {
-            RepoRecord(
-                id = "url:$url",
-                name = url,
-                url = url,
-                version = null,
-                updatedAt = null,
-                json = null,
-                sources = emptyList(),
-                error = t.message ?: t("repo.read_failed"),
-            )
-        }
-    }
-
     private fun rebuildLocked() {
         val merged = LinkedHashMap<String, Source>()
         for (repo in repos) {
@@ -248,7 +168,7 @@ object SourceRepositories {
             }
         }
         sourceSnapshot = merged.values.toList()
-        revision.value = revision.value + 1
+        notifySourcesChanged()
         repoState.value = repos.map { it.status() }
     }
 
@@ -456,7 +376,7 @@ object SourceRepositories {
         val resolved = runCatching { resolveRepository(url) }
             .getOrElse { return Result.failure(it) }
         val fetchedAt = System.currentTimeMillis()
-        val record = parseRepo(resolved.json, resolved.url).copy(fetchedAt = fetchedAt)
+        val record = parseRepositoryManifest(resolved.json, resolved.url).copy(fetchedAt = fetchedAt)
         if (record.sources.isEmpty() && record.error != null) {
             return Result.failure(IllegalStateException(record.error))
         }
@@ -491,7 +411,7 @@ object SourceRepositories {
             return Result.failure(t)
         }
         val fetchedAt = System.currentTimeMillis()
-        val record = parseRepo(json, normalized).copy(fetchedAt = fetchedAt)
+        val record = parseRepositoryManifest(json, normalized).copy(fetchedAt = fetchedAt)
         if (record.sources.isEmpty() && record.error != null) {
             return Result.failure(IllegalStateException(record.error))
         }
@@ -570,7 +490,7 @@ object SourceRepositories {
 
     private suspend fun checkRepositoryUpdate(url: String, currentVersion: String?) {
         val json = fetchRepoJson(url)
-        val candidate = parseRepo(json, url)
+        val candidate = parseRepositoryManifest(json, url)
         if (candidate.sources.isEmpty() && candidate.error != null) return
         if (!isVersionNewer(currentVersion, candidate.version)) return
         val checkedAt = System.currentTimeMillis()

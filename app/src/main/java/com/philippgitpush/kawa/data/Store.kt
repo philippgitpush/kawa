@@ -5,13 +5,10 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteOpenHelper
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
-import coil3.SingletonImageLoader
 import com.philippgitpush.kawa.KawaApp
 import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -45,21 +42,8 @@ data class DbMigrationProgress(
  * kept authoritative and reloaded when the active profile changes.
  */
 object Store {
-    private const val DB_NAME = "kawa.db"
-    private const val DB_VERSION = 7
-    private const val EPISODE_ART_TTL_MS = 7L * 24 * 60 * 60 * 1000
     const val WATCHED_REMAINING_MS = 60_000L
-    private const val EPISODE_ART_LIMIT = 200
     private const val FRAMES_CLEANUP_INTERVAL_MS = 24L * 60 * 60 * 1000
-    private const val META_CACHE_LIMIT = 400
-    private const val META_PRUNE_EVERY = 16
-    private const val EPISODE_ART_PRUNE_EVERY = 8
-    private const val TABLE_PROFILES = "profiles"
-    private const val TABLE_PROGRESS = "progress"
-    private const val TABLE_FAVORITES = "favorites"
-    private const val TABLE_FEEDS = "feed_cache"
-    private const val TABLE_EPISODE_ART = "episode_art"
-    private const val TABLE_META = "meta_cache"
 
     private lateinit var appContext: Context
     private lateinit var framesDir: File
@@ -93,9 +77,7 @@ object Store {
     private val favoritesByProfile = HashMap<Long, LinkedHashMap<String, MediaSummary>>()
     private val favoritesState = mutableStateOf<List<MediaSummary>>(emptyList())
 
-    // Cache maintenance counters: touched only on the single-threaded [io] executor.
-    private var metaWritesSincePrune = 0
-    private var episodeArtWritesSincePrune = 0
+    private val cache = SqliteCache(io) { helper }
 
     /**
      * Lightweight, main-thread-safe setup: remembers paths/preferences but does not open the
@@ -109,7 +91,7 @@ object Store {
             appContext = context.applicationContext
             framesDir = File(appContext.filesDir, "frames")
             prefs = appContext.getSharedPreferences("kawa", Context.MODE_PRIVATE)
-            helper = KawaDb(appContext)
+            helper = KawaDb(appContext, ::reportMigration)
             runCatching { helper.setWriteAheadLoggingEnabled(true) }
             initialized = true
         }
@@ -132,7 +114,7 @@ object Store {
             return try {
                 val h = synchronized(this) {
                     runCatching { helper.close() }
-                    KawaDb(appContext).also {
+                    KawaDb(appContext, ::reportMigration).also {
                         runCatching { it.setWriteAheadLoggingEnabled(true) }
                         helper = it
                     }
@@ -190,15 +172,18 @@ object Store {
                     .edit().clear().commit()
             }
             runCatching { File(appContext.filesDir, "frames").deleteRecursively() }
-            // Coil owns the live disk-cache journal even if clearing entries fails.
-            runCatching { SingletonImageLoader.get(appContext).diskCache?.clear() }
+            // Both owners retain open journals, even if eviction fails.
+            runCatching { Net.clearCache() }
+            runCatching { KawaApp.clearImageCaches() }
             runCatching {
                 appContext.cacheDir.listFiles()?.forEach {
-                    if (it.name != KawaApp.IMAGE_CACHE_DIR) it.deleteRecursively()
+                    if (it.name != KawaApp.IMAGE_CACHE_DIR && it.name != "http-cache") {
+                        it.deleteRecursively()
+                    }
                 }
             }
             synchronized(this) {
-                helper = KawaDb(appContext).also { runCatching { it.setWriteAheadLoggingEnabled(true) } }
+                helper = KawaDb(appContext, ::reportMigration).also { runCatching { it.setWriteAheadLoggingEnabled(true) } }
             }
         }
     }
@@ -467,9 +452,7 @@ object Store {
     }
 
     private fun normalizeProgress(entry: ProgressEntry): ProgressEntry {
-        if (!entry.watched && entry.positionMs > 0L && entry.durationMs > 0L &&
-            entry.durationMs - entry.positionMs <= WATCHED_REMAINING_MS
-        ) {
+        if (!entry.watched && isProgressComplete(entry.positionMs, entry.durationMs)) {
             return entry.copy(positionMs = 0L, durationMs = 0L, watched = true)
         }
         return entry
@@ -693,9 +676,7 @@ object Store {
                 existing.positionMs == 0L && existing.durationMs == 0L
             ) return
         }
-        if (entry.durationMs > 0L && entry.positionMs > 0L &&
-            entry.durationMs - entry.positionMs <= WATCHED_REMAINING_MS
-        ) {
+        if (isProgressComplete(entry.positionMs, entry.durationMs)) {
             val watched = entry.copy(positionMs = 0L, durationMs = 0L, watched = true)
             entries[watched.key] = watched
             io.execute {
@@ -800,7 +781,7 @@ object Store {
             return entry.season != 0 && Sources.byId(entry.sourceId)?.isExtrasSeason(seasonPath) != true
         }
         if (entry.positionMs <= 4_000L) return false
-        return entry.durationMs <= 0 || entry.durationMs - entry.positionMs > WATCHED_REMAINING_MS
+        return !isProgressComplete(entry.positionMs, entry.durationMs)
     }
 
     @Synchronized
@@ -908,74 +889,9 @@ object Store {
     fun frameFile(profileId: Long, key: String): File =
         File(framesDir, "${profileId}_${key.hashCode()}.jpg")
 
-    /** Reads cached episode preview stills (episode number -> URL) for a season. */
-    fun loadEpisodeArt(key: String): Map<Int, String>? {
-        val now = System.currentTimeMillis()
-        return runCatching {
-            helper.readableDatabase.query(
-                TABLE_EPISODE_ART,
-                arrayOf("payload", "updated_at"),
-                "key = ?", arrayOf(key),
-                null, null, null,
-            ).use { c ->
-                if (!c.moveToFirst()) return@use null
-                if (now - c.getLong(1) > EPISODE_ART_TTL_MS) return@use null
-                val json = JSONObject(c.getString(0))
-                val out = LinkedHashMap<Int, String>()
-                for (k in json.keys()) {
-                    val number = k.toIntOrNull() ?: continue
-                    val url = json.optString(k)
-                    if (url.startsWith("http")) out[number] = EpisodeArt.optimizeStillUrl(url)
-                }
-                out.takeIf { it.isNotEmpty() }
-            }
-        }.getOrNull()
-    }
+    fun loadEpisodeArt(key: String): Map<Int, String>? = cache.loadEpisodeArt(key)
 
-    /** Persists resolved episode preview stills so leaves/restarts don't re-hit the APIs. */
-    fun saveEpisodeArt(key: String, thumbs: Map<Int, String>) {
-        if (thumbs.isEmpty()) return
-        io.execute {
-            val payload = runCatching {
-                JSONObject().apply {
-                    for ((number, url) in thumbs) put(number.toString(), url)
-                }.toString()
-            }.getOrNull() ?: return@execute
-            runCatching {
-                val db = helper.writableDatabase
-                val now = System.currentTimeMillis()
-                val cv = ContentValues().apply {
-                    put("key", key)
-                    put("payload", payload)
-                    put("updated_at", now)
-                }
-                // Expiry/bounding cleanup is periodic instead of running two DELETE scans on
-                // every single save; the table stays bounded within a few writes.
-                val prune = ++episodeArtWritesSincePrune >= EPISODE_ART_PRUNE_EVERY
-                if (prune) episodeArtWritesSincePrune = 0
-                if (prune) db.beginTransaction()
-                try {
-                    db.insertWithOnConflict(
-                        TABLE_EPISODE_ART, null, cv, SQLiteDatabase.CONFLICT_REPLACE,
-                    )
-                    if (prune) {
-                        db.execSQL(
-                            "DELETE FROM $TABLE_EPISODE_ART WHERE updated_at < ?",
-                            arrayOf<Any>(now - EPISODE_ART_TTL_MS),
-                        )
-                        db.execSQL(
-                            "DELETE FROM $TABLE_EPISODE_ART WHERE key IN (" +
-                                    "SELECT key FROM $TABLE_EPISODE_ART ORDER BY updated_at ASC LIMIT " +
-                                    "MAX(0, (SELECT COUNT(*) FROM $TABLE_EPISODE_ART) - $EPISODE_ART_LIMIT))"
-                        )
-                        db.setTransactionSuccessful()
-                    }
-                } finally {
-                    if (prune) db.endTransaction()
-                }
-            }
-        }
-    }
+    fun saveEpisodeArt(key: String, thumbs: Map<Int, String>) = cache.saveEpisodeArt(key, thumbs)
 
     /**
      * Removes captured continue-watching stills that are no longer referenced by any profile's
@@ -1063,348 +979,17 @@ object Store {
         }
     }
 
-    // ------------------------------------------------------------ persisted feed cache
+    fun loadFeedCache(sourceId: String, ttlMs: Long): HomeFeed? = cache.loadFeedCache(sourceId, ttlMs)
 
-    fun loadFeedCache(sourceId: String, ttlMs: Long): HomeFeed? {
-        return runCatching {
-            helper.readableDatabase.query(
-                TABLE_FEEDS, arrayOf("payload", "updated_at"),
-                "source_id = ?", arrayOf(sourceId), null, null, null,
-            ).use { c ->
-                if (!c.moveToFirst()) return null
-                if (ttlMs > 0 && System.currentTimeMillis() - c.getLong(1) > ttlMs) return null
-                decodeFeed(c.getString(0))
-            }
-        }.getOrNull()
-    }
+    fun saveFeedCache(sourceId: String, feed: HomeFeed) = cache.saveFeedCache(sourceId, feed)
 
-    fun saveFeedCache(sourceId: String, feed: HomeFeed) {
-        io.execute {
-            val payload = runCatching { encodeFeed(feed) }.getOrNull() ?: return@execute
-            runCatching {
-                val cv = ContentValues().apply {
-                    put("source_id", sourceId)
-                    put("payload", payload)
-                    put("updated_at", System.currentTimeMillis())
-                }
-                helper.writableDatabase.insertWithOnConflict(TABLE_FEEDS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-            }
-        }
-    }
+    fun clearFeedCache() = cache.clearFeedCache()
 
-    fun clearFeedCache() {
-        io.execute { runCatching { helper.writableDatabase.delete(TABLE_FEEDS, null, null) } }
-    }
+    fun loadMeta(key: String, ttlMs: Long): String? = cache.loadMeta(key, ttlMs)
 
-    private fun encodeFeed(feed: HomeFeed): String {
-        fun summary(s: MediaSummary) = JSONObject().apply {
-            put("sourceId", s.sourceId)
-            put("kind", s.kind.name)
-            put("id", s.id)
-            put("title", s.title)
-            put("poster", s.poster ?: "")
-            put("banner", s.banner ?: "")
-        }
+    fun saveMeta(key: String, payload: String) = cache.saveMeta(key, payload)
 
-        val root = JSONObject()
-        root.put("hero", JSONArray().apply { feed.hero.forEach { put(summary(it)) } })
-        root.put("rows", JSONArray().apply {
-            feed.rows.forEach { row ->
-                put(JSONObject().apply {
-                    put("title", row.title)
-                    put("items", JSONArray().apply { row.items.forEach { put(summary(it)) } })
-                })
-            }
-        })
-        return root.toString()
-    }
+    internal fun saveMetaAsync(key: String, encode: () -> String) = cache.saveMetaAsync(key, encode)
 
-    private fun decodeFeed(raw: String): HomeFeed {
-        fun parseSummary(o: JSONObject): MediaSummary {
-            val sourceId = o.optString("sourceId")
-            return MediaSummary(
-                sourceId = sourceId,
-                kind = when (o.optString("kind")) {
-                    "SERIES" -> MediaKind.SERIES
-                    "MOVIE" -> MediaKind.MOVIE
-                    else -> MediaKind.ANIME
-                },
-                id = o.optString("id"),
-                title = o.optString("title"),
-                poster = upgradeCoverUrl(o.optString("poster"), sourceId),
-                banner = upgradeCoverUrl(o.optString("banner"), sourceId),
-            )
-        }
-
-        val root = JSONObject(raw)
-        val heroArr = root.optJSONArray("hero")
-        val hero = ArrayList<MediaSummary>(heroArr?.length() ?: 0)
-        heroArr?.let { arr ->
-            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { hero.add(parseSummary(it)) }
-        }
-        val rowsArr = root.optJSONArray("rows")
-        val rows = ArrayList<HomeRow>(rowsArr?.length() ?: 0)
-        rowsArr?.let { arr ->
-            for (i in 0 until arr.length()) {
-                val ro = arr.optJSONObject(i) ?: continue
-                val itemsArr = ro.optJSONArray("items")
-                val items = ArrayList<MediaSummary>(itemsArr?.length() ?: 0)
-                itemsArr?.let { ia ->
-                    for (j in 0 until ia.length()) ia.optJSONObject(j)?.let { items.add(parseSummary(it)) }
-                }
-                if (items.isNotEmpty()) rows.add(HomeRow(ro.optString("title"), items))
-            }
-        }
-        return HomeFeed(hero, rows)
-    }
-
-    // ------------------------------------------------------------ generic metadata cache
-
-    /** Reads a JSON payload persisted by [saveMeta]. Call from a background dispatcher. */
-    fun loadMeta(key: String, ttlMs: Long): String? {
-        return runCatching {
-            helper.readableDatabase.query(
-                TABLE_META, arrayOf("payload", "updated_at"),
-                "key = ?", arrayOf(key), null, null, null,
-            ).use { c ->
-                if (!c.moveToFirst()) return null
-                if (ttlMs > 0 && System.currentTimeMillis() - c.getLong(1) > ttlMs) return null
-                c.getString(0)
-            }
-        }.getOrNull()
-    }
-
-    fun saveMeta(key: String, payload: String) {
-        io.execute { writeMeta(key, payload) }
-    }
-
-    /** Runs [encode] on the DB worker so JSON building never runs on the UI thread. */
-    internal fun saveMetaAsync(key: String, encode: () -> String) {
-        io.execute {
-            val payload = runCatching(encode).getOrNull() ?: return@execute
-            writeMeta(key, payload)
-        }
-    }
-
-    private fun writeMeta(key: String, payload: String) {
-        runCatching {
-            val db = helper.writableDatabase
-            val cv = ContentValues().apply {
-                put("key", key)
-                put("payload", payload)
-                put("updated_at", System.currentTimeMillis())
-            }
-            // Keep the cache bounded so it cannot grow forever on small TV storage, but run
-            // the pruning scan periodically instead of on every single cache write.
-            val prune = ++metaWritesSincePrune >= META_PRUNE_EVERY
-            if (prune) metaWritesSincePrune = 0
-            if (prune) db.beginTransaction()
-            try {
-                db.insertWithOnConflict(TABLE_META, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-                if (prune) {
-                    db.execSQL(
-                        "DELETE FROM $TABLE_META WHERE key IN (" +
-                                "SELECT key FROM $TABLE_META ORDER BY updated_at ASC LIMIT " +
-                                "MAX(0, (SELECT COUNT(*) FROM $TABLE_META) - $META_CACHE_LIMIT))"
-                    )
-                    db.setTransactionSuccessful()
-                }
-            } finally {
-                if (prune) db.endTransaction()
-            }
-        }
-    }
-
-    fun clearMetaCache() {
-        io.execute { runCatching { helper.writableDatabase.delete(TABLE_META, null, null) } }
-    }
-
-    // ------------------------------------------------------------ sqlite
-
-    private class KawaDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
-        override fun onConfigure(db: SQLiteDatabase) {
-            super.onConfigure(db)
-            db.setForeignKeyConstraintsEnabled(true)
-        }
-
-        override fun onCreate(db: SQLiteDatabase) {
-            db.execSQL(
-                """
-                CREATE TABLE $TABLE_PROFILES (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    name TEXT NOT NULL,
-                    color INTEGER NOT NULL DEFAULT 0,
-                    avatar_seed TEXT NOT NULL DEFAULT '',
-                    created_at INTEGER NOT NULL,
-                    updated_at INTEGER NOT NULL
-                )
-                """.trimIndent()
-            )
-            db.execSQL(
-                """
-                CREATE TABLE $TABLE_PROGRESS (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    profile_id INTEGER NOT NULL REFERENCES $TABLE_PROFILES(id) ON DELETE CASCADE,
-                    key TEXT NOT NULL,
-                    source_id TEXT NOT NULL,
-                    media_id TEXT NOT NULL,
-                    kind TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    episode_title TEXT,
-                    poster TEXT,
-                    banner TEXT,
-                    thumbnail_path TEXT,
-                    season INTEGER,
-                    episode INTEGER,
-                    episode_id TEXT,
-                    position_ms INTEGER NOT NULL DEFAULT 0,
-                    duration_ms INTEGER NOT NULL DEFAULT 0,
-                    updated_at INTEGER NOT NULL,
-                    watched INTEGER NOT NULL DEFAULT 0,
-                    UNIQUE(profile_id, key)
-                )
-                """.trimIndent()
-            )
-            db.execSQL("CREATE INDEX idx_progress_profile_updated ON $TABLE_PROGRESS(profile_id, updated_at DESC)")
-            db.execSQL(
-                """
-                CREATE TABLE $TABLE_FAVORITES (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    profile_id INTEGER NOT NULL REFERENCES $TABLE_PROFILES(id) ON DELETE CASCADE,
-                    key TEXT NOT NULL,
-                    source_id TEXT NOT NULL,
-                    media_id TEXT NOT NULL,
-                    kind TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    poster TEXT,
-                    banner TEXT,
-                    updated_at INTEGER NOT NULL,
-                    UNIQUE(profile_id, key)
-                )
-                """.trimIndent()
-            )
-            db.execSQL("CREATE INDEX idx_favorites_profile_updated ON $TABLE_FAVORITES(profile_id, updated_at DESC)")
-            db.execSQL(
-                """
-                CREATE TABLE $TABLE_FEEDS (
-                    source_id TEXT PRIMARY KEY,
-                    payload TEXT NOT NULL,
-                    updated_at INTEGER NOT NULL
-                )
-                """.trimIndent()
-            )
-            db.execSQL(
-                """
-                CREATE TABLE $TABLE_EPISODE_ART (
-                    key TEXT PRIMARY KEY,
-                    payload TEXT NOT NULL,
-                    updated_at INTEGER NOT NULL
-                )
-                """.trimIndent()
-            )
-            db.execSQL(
-                """
-                CREATE TABLE $TABLE_META (
-                    key TEXT PRIMARY KEY,
-                    payload TEXT NOT NULL,
-                    updated_at INTEGER NOT NULL
-                )
-                """.trimIndent()
-            )
-            db.execSQL("CREATE INDEX idx_meta_updated ON $TABLE_META(updated_at)")
-            db.execSQL("CREATE INDEX idx_episode_art_updated ON $TABLE_EPISODE_ART(updated_at)")
-        }
-
-        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-            var v = oldVersion
-            reportMigration(
-                DbMigrationProgress(
-                    oldVersion,
-                    newVersion,
-                    v,
-                    t("store.updating_database")
-                )
-            )
-
-            fun reportStep(label: String) {
-                reportMigration(DbMigrationProgress(oldVersion, newVersion, v, label))
-            }
-
-            if (v < 2) {
-                reportStep(t("store.adding_profile_avatars"))
-                db.execSQL("ALTER TABLE $TABLE_PROFILES ADD COLUMN avatar_seed TEXT NOT NULL DEFAULT ''")
-                v = 2
-            }
-            if (v < 3) {
-                reportStep(t("store.adding_watched_status"))
-                db.execSQL("ALTER TABLE $TABLE_PROGRESS ADD COLUMN watched INTEGER NOT NULL DEFAULT 0")
-                v = 3
-            }
-            if (v < 4) {
-                reportStep(t("store.preparing_episode_preview_images"))
-                db.execSQL(
-                    """
-                    CREATE TABLE IF NOT EXISTS $TABLE_EPISODE_ART (
-                        key TEXT PRIMARY KEY,
-                        payload TEXT NOT NULL,
-                        updated_at INTEGER NOT NULL
-                    )
-                    """.trimIndent()
-                )
-                v = 4
-            }
-            if (v < 5) {
-                reportStep(t("store.preparing_metadata_cache"))
-                db.execSQL(
-                    """
-                    CREATE TABLE IF NOT EXISTS $TABLE_META (
-                        key TEXT PRIMARY KEY,
-                        payload TEXT NOT NULL,
-                        updated_at INTEGER NOT NULL
-                    )
-                    """.trimIndent()
-                )
-                v = 5
-            }
-            if (v < 6) {
-                reportStep(t("store.optimizing_database"))
-                db.execSQL("CREATE INDEX IF NOT EXISTS idx_meta_updated ON $TABLE_META(updated_at)")
-                db.execSQL("CREATE INDEX IF NOT EXISTS idx_episode_art_updated ON $TABLE_EPISODE_ART(updated_at)")
-                v = 6
-            }
-            if (v < 7) {
-                reportStep(t("store.adding_favorites"))
-                db.execSQL(
-                    """
-                    CREATE TABLE IF NOT EXISTS $TABLE_FAVORITES (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        profile_id INTEGER NOT NULL REFERENCES $TABLE_PROFILES(id) ON DELETE CASCADE,
-                        key TEXT NOT NULL,
-                        source_id TEXT NOT NULL,
-                        media_id TEXT NOT NULL,
-                        kind TEXT NOT NULL,
-                        title TEXT NOT NULL,
-                        poster TEXT,
-                        banner TEXT,
-                        updated_at INTEGER NOT NULL,
-                        UNIQUE(profile_id, key)
-                    )
-                    """.trimIndent()
-                )
-                db.execSQL(
-                    "CREATE INDEX IF NOT EXISTS idx_favorites_profile_updated " +
-                            "ON $TABLE_FAVORITES(profile_id, updated_at DESC)"
-                )
-                v = 7
-            }
-            if (v < newVersion) {
-                // Unknown newer schema: keep existing tables intact.
-            }
-            reportMigration(DbMigrationProgress(oldVersion, newVersion, newVersion, t("common.done")))
-        }
-
-        override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-            // Local-only data; accept a downgrade without crashing.
-        }
-    }
+    fun clearMetaCache() = cache.clearMetaCache()
 }

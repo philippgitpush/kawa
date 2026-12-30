@@ -54,7 +54,7 @@ object Sources {
 
     fun setEnabled(sourceId: String, enabled: Boolean): Boolean {
         val changed = Store.setSourceEnabled(sourceId, enabled)
-        if (changed) SourceRepositories.revision.value = SourceRepositories.revision.value + 1
+        if (changed) SourceRepositories.notifySourcesChanged()
         return changed
     }
 

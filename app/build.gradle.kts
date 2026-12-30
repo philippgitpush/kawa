@@ -1,3 +1,4 @@
+import javax.xml.parsers.DocumentBuilderFactory
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -13,8 +14,8 @@ android {
         applicationId = "com.philippgitpush.kawa"
         minSdk = 24
         targetSdk = 37
-        versionCode = 14
-        versionName = "1.5.6"
+        versionCode = 15
+        versionName = "1.6.0"
     }
 
     buildTypes {
@@ -45,7 +46,51 @@ kotlin {
     }
 }
 
+abstract class GenerateTablerIcons : DefaultTask() {
+    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val icons: DirectoryProperty
+    @get:OutputDirectory abstract val output: DirectoryProperty
+
+    @TaskAction fun generate() {
+        val parser = DocumentBuilderFactory.newInstance().apply {
+            setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+        }.newDocumentBuilder()
+        val files = icons.get().asFile.listFiles { file -> file.extension == "svg" }!!.sortedBy { it.name }
+        val source = buildString {
+            appendLine("package com.philippgitpush.kawa.ui")
+            appendLine("object KawaIcons {")
+            for (file in files) {
+                val name = file.nameWithoutExtension
+                val svg = parser.parse(file).documentElement
+                val filled = svg.getAttribute("fill") == "currentColor"
+                val nodes = svg.getElementsByTagName("*")
+                require(name.matches(Regex("[A-Z][A-Za-z0-9]*")) && svg.getAttribute("viewBox") == "0 0 24 24" && nodes.length > 0) {
+                    "Expected a PascalCase 24x24 Tabler SVG: $file"
+                }
+                val paths = (0 until nodes.length).joinToString { index ->
+                    val node = nodes.item(index)
+                    val path = node.attributes.getNamedItem("d")?.nodeValue.orEmpty().trim()
+                    require(node.nodeName == "path" && path.matches(Regex("[a-zA-Z0-9., +\\\\s-]+"))) { "Unsupported path in $file" }
+                    "\"${path.replace(Regex("\\\\s+"), " ")}\""
+                }
+                appendLine("    val $name by lazy { tabler(\"$name\", listOf($paths), filled = $filled) }")
+            }
+            appendLine("}")
+        }
+        output.file("KawaIcons.kt").get().asFile.writeText(source)
+    }
+}
+
+val generateTablerIcons = tasks.register<GenerateTablerIcons>("generateTablerIcons") {
+    icons.set(layout.projectDirectory.dir("icons/tabler"))
+    output.set(layout.buildDirectory.dir("generated/tabler"))
+}
+androidComponents.onVariants { variant ->
+    variant.sources.kotlin?.addGeneratedSourceDirectory(generateTablerIcons, GenerateTablerIcons::output)
+}
+
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation("androidx.core:core-ktx:1.19.1")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-compose:1.13.0")

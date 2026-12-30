@@ -427,10 +427,10 @@ object EpisodeArt {
                     synonyms.optString(j).takeIf { it.isNotBlank() }?.let(names::add)
                 }
             }
-            val streaming = m.optJSONArray("streamingEpisodes") ?: continue
+            val episodeEntries = m.optJSONArray("streamingEpisodes") ?: continue
             val stills = LinkedHashMap<Int, Still>()
-            for (j in 0 until streaming.length()) {
-                val ep = streaming.optJSONObject(j) ?: continue
+            for (j in 0 until episodeEntries.length()) {
+                val ep = episodeEntries.optJSONObject(j) ?: continue
                 val thumb = ep.optString("thumbnail").trim()
                 if (!thumb.startsWith("http")) continue
                 val epTitle = ep.optString("title")
