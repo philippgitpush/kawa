@@ -6,6 +6,12 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val buildRevision = providers.exec {
+    workingDir(rootDir)
+    commandLine("git", "--no-pager", "rev-parse", "--short=12", "HEAD")
+    isIgnoreExitValue = true
+}.standardOutput.asText.get().trim().takeIf { it.matches(Regex("[0-9a-f]{12,40}")) }.orEmpty()
+
 android {
     namespace = "com.philippgitpush.kawa"
     compileSdk = 37
@@ -14,11 +20,17 @@ android {
         applicationId = "com.philippgitpush.kawa"
         minSdk = 24
         targetSdk = 37
-        versionCode = 15
-        versionName = "1.6.0"
+        buildConfigField("String", "BUILD_REVISION", "\"$buildRevision\"")
+        versionCode = 16
+        versionName = "1.6.1"
     }
 
     buildTypes {
+        debug {
+            if (providers.gradleProperty("smokeTest").orNull == "true") {
+                applicationIdSuffix = ".smoke"
+            }
+        }
         release {
             // Smaller, faster-starting release APKs; debug builds are unaffected.
             isMinifyEnabled = true

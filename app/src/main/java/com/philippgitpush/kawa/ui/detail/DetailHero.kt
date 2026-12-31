@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -51,6 +52,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import com.philippgitpush.kawa.data.I18n
 import com.philippgitpush.kawa.data.MediaDetails
 import com.philippgitpush.kawa.data.MediaSummary
@@ -92,7 +95,10 @@ internal fun DetailBackdrop(backdrop: String?) {
     ) {
         if (!backdrop.isNullOrBlank()) {
             AsyncImage(
-                model = backdrop,
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(backdrop)
+                    .crossfade(220)
+                    .build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),

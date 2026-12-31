@@ -4,21 +4,16 @@ import android.content.Context
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -27,11 +22,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -41,7 +34,6 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -75,14 +67,13 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.philippgitpush.kawa.BuildConfig
 import com.philippgitpush.kawa.KawaApp
 import com.philippgitpush.kawa.R
 import com.philippgitpush.kawa.data.AppLanguage
@@ -96,8 +87,6 @@ import com.philippgitpush.kawa.data.ServerCache
 import com.philippgitpush.kawa.data.AppUpdater
 import com.philippgitpush.kawa.data.KawaUpdate
 import com.philippgitpush.kawa.data.SkipIntroPrefs
-import coil3.compose.AsyncImage
-import com.philippgitpush.kawa.data.Source
 import com.philippgitpush.kawa.data.SourceRepositories
 import com.philippgitpush.kawa.data.Sources
 import com.philippgitpush.kawa.data.Store
@@ -110,9 +99,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class ConfirmAction { RESET_PROGRESS, CLEAR_CACHE, DELETE_PROFILE }
-
-private val SettingsCardShape = RoundedCornerShape(14.dp)
-private val SettingsControlShape = RoundedCornerShape(12.dp)
 
 enum class SettingsTab(val icon: ImageVector) {
     GENERAL(KawaIcons.User),
@@ -652,7 +638,11 @@ fun SettingsScreen(
         memory.profileButtonIndex = profileRow.lastIndex
     }
 
-    val versionName = remember(context) { appVersionName(context) }
+    val versionLabel = remember(context) {
+        val version = appVersionName(context)
+        val revision = BuildConfig.BUILD_REVISION.trim()
+        if (revision.isEmpty()) version else "$version · $revision"
+    }
 
     var showDnsPicker by remember { mutableStateOf(false) }
     var showLanguagePicker by remember { mutableStateOf(false) }
@@ -791,7 +781,7 @@ fun SettingsScreen(
                 }
                 if (narrow) {
                     menu()
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(SettingsSpacing.rowGap))
                 }
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     if (!narrow) {
@@ -804,9 +794,9 @@ fun SettingsScreen(
                                 columns = GridCells.Fixed(columns),
                                 state = generalListState,
                                 modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                contentPadding = PaddingValues(bottom = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(SettingsSpacing.rowGap),
+                                horizontalArrangement = Arrangement.spacedBy(SettingsSpacing.columnGap),
+                                contentPadding = SettingsSpacing.gridPadding,
                             ) {
                                 item(span = { GridItemSpan(maxLineSpan) }) {
                                     SettingsSectionLabel(t("settings.tab.profile"))
@@ -820,7 +810,7 @@ fun SettingsScreen(
                                             .background(colors.surface)
                                             .border(1.dp, colors.outline, SettingsCardShape)
                                             .directionKeyHandler { key -> handleProfileKey(key) }
-                                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                                            .padding(SettingsSpacing.cardPadding)
                                     val identity: @Composable (Modifier) -> Unit = { modifier ->
                                         Row(modifier, verticalAlignment = Alignment.CenterVertically) {
                                             ProfileAvatar(
@@ -829,7 +819,7 @@ fun SettingsScreen(
                                                 seed = profile.avatarSeed,
                                                 size = 44.dp
                                             )
-                                            Spacer(Modifier.width(14.dp))
+                                            Spacer(Modifier.width(SettingsSpacing.columnGap))
                                             Column(Modifier.weight(1f)) {
                                                 Text(
                                                     text = profile.name,
@@ -973,7 +963,7 @@ fun SettingsScreen(
                                 item(span = { GridItemSpan(maxLineSpan) }) {
                                     SettingsSectionLabel(
                                         t("settings.data_section"),
-                                        Modifier.padding(top = 8.dp)
+                                        Modifier.padding(top = SettingsSpacing.rowGap)
                                     )
                                 }
                                 item {
@@ -1017,12 +1007,11 @@ fun SettingsScreen(
                                         Text(
                                             text = t(
                                                 "settings.version",
-                                                versionName,
+                                                versionLabel,
                                                 if (debuggable) "Debug" else "Production"
                                             ),
                                             color = colors.textMuted,
                                             style = MaterialTheme.typography.bodySmall,
-                                            maxLines = 1,
                                         )
                                     }
                                 }
@@ -1034,15 +1023,15 @@ fun SettingsScreen(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .then(rememberSoftEdgeFade(sourceListState, top = 20.dp, bottom = 36.dp)),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                contentPadding = PaddingValues(bottom = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(SettingsSpacing.rowGap),
+                                horizontalArrangement = Arrangement.spacedBy(SettingsSpacing.columnGap),
+                                contentPadding = SettingsSpacing.gridPadding,
                             ) {
                                 item(span = { GridItemSpan(maxLineSpan) }) {
                                     SettingsSectionLabel(t("settings.add_repository"))
                                 }
                                 item(span = { GridItemSpan(maxLineSpan) }) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(SettingsSpacing.rowGap)) {
                                         TvTextField(
                                             value = repoUrl,
                                             keyboardType = KeyboardType.Uri,
@@ -1076,7 +1065,7 @@ fun SettingsScreen(
                                 item(span = { GridItemSpan(maxLineSpan) }) {
                                     SettingsSectionLabel(
                                         t("settings.installed_repositories"),
-                                        Modifier.padding(top = 8.dp)
+                                        Modifier.padding(top = SettingsSpacing.rowGap)
                                     )
                                 }
                                 if (repoStatuses.isEmpty()) {
@@ -1157,7 +1146,7 @@ fun SettingsScreen(
                                 item(span = { GridItemSpan(maxLineSpan) }) {
                                     SettingsSectionLabel(
                                         t("settings.tab.sources"),
-                                        Modifier.padding(top = 8.dp)
+                                        Modifier.padding(top = SettingsSpacing.rowGap)
                                     )
                                 }
                                 if (allSources.isEmpty()) {
@@ -1201,16 +1190,16 @@ fun SettingsScreen(
                                 columns = GridCells.Fixed(columns),
                                 state = advancedListState,
                                 modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                contentPadding = PaddingValues(bottom = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(SettingsSpacing.rowGap),
+                                horizontalArrangement = Arrangement.spacedBy(SettingsSpacing.columnGap),
+                                contentPadding = SettingsSpacing.gridPadding,
                             ) {
                                 AdvancedSetting.values().forEach { setting ->
                                     if (setting.section) {
                                         item(key = setting.name, span = { GridItemSpan(maxLineSpan) }) {
                                             SettingsSectionLabel(
                                                 t(setting.titleKey),
-                                                if (setting == AdvancedSetting.DEVELOPMENT) Modifier.padding(top = 8.dp) else Modifier,
+                                                if (setting == AdvancedSetting.DEVELOPMENT) Modifier.padding(top = SettingsSpacing.rowGap) else Modifier,
                                             )
                                         }
                                     } else {
@@ -1359,356 +1348,6 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsMenu(
-    tabs: List<SettingsTab>,
-    activeTab: SettingsTab,
-    tabFocuses: Map<SettingsTab, FocusRequester>,
-    onSelect: (SettingsTab) -> Unit,
-    onTabKey: (SettingsTab, Key) -> Boolean,
-    onTabFocusChanged: (SettingsTab, Boolean) -> Unit,
-    horizontal: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val item: @Composable (SettingsTab, Modifier) -> Unit = { tab, itemModifier ->
-        val selected = tab == activeTab
-        TvClickable(
-            onClick = { onSelect(tab) },
-            modifier = itemModifier
-                .heightIn(min = if (horizontal) 48.dp else 0.dp)
-                .directionKeyHandler { key -> onTabKey(tab, key) },
-            focusRequester = tabFocuses[tab],
-            onFocusChanged = { focused -> onTabFocusChanged(tab, focused) },
-        ) { focused ->
-            val colors = KawaTheme.colors
-            val shape = SettingsControlShape
-            val itemBackground = Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(
-                    when {
-                        focused -> colors.surfaceFocused
-                        selected -> colors.accent.copy(alpha = 0.16f)
-                        else -> Color.Transparent
-                    }
-                )
-                .then(if (focused) Modifier.border(2.dp, colors.focusRing, shape) else Modifier)
-                .padding(
-                    horizontal = if (horizontal) 4.dp else 16.dp,
-                    vertical = if (horizontal) 6.dp else 13.dp,
-                )
-            val content: @Composable () -> Unit = {
-                Icon(
-                    imageVector = tab.icon,
-                    contentDescription = null,
-                    tint = when {
-                        selected -> colors.accentBright
-                        focused -> colors.text
-                        else -> colors.textSecondary
-                    },
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = tab.label,
-                    color = colors.text,
-                    style = if (horizontal) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = if (horizontal) 2 else 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = if (horizontal) TextAlign.Center else TextAlign.Start,
-                )
-            }
-            if (horizontal) {
-                Column(
-                    modifier = itemBackground.heightIn(min = 36.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
-                    content = { content() },
-                )
-            } else {
-                Row(
-                    modifier = itemBackground,
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    content = { content() },
-                )
-            }
-        }
-    }
-    if (horizontal) {
-        Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            tabs.forEach { item(it, Modifier.weight(1f)) }
-        }
-    } else {
-        Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            tabs.forEach { item(it, Modifier.fillMaxWidth()) }
-        }
-    }
-}
-
-@Composable
-private fun ProfileSettingsAction(
-    label: String,
-    icon: ImageVector,
-    iconOnly: Boolean,
-    onClick: () -> Unit,
-    focusRequester: FocusRequester,
-    onFocusChanged: (Boolean) -> Unit,
-    destructive: Boolean = false,
-) {
-    if (iconOnly) {
-        IconActionButton(
-            icon = icon,
-            contentDescription = label,
-            onClick = onClick,
-            modifier = Modifier.size(48.dp),
-            tint = if (destructive) KawaTheme.colors.negative else null,
-            focusRequester = focusRequester,
-            onFocusChanged = onFocusChanged,
-        )
-    } else {
-        SecondaryButton(
-            text = label,
-            icon = icon,
-            destructive = destructive,
-            onClick = onClick,
-            focusRequester = focusRequester,
-            onFocusChanged = onFocusChanged,
-        )
-    }
-}
-
-@Composable
-private fun SettingsSectionLabel(text: String, modifier: Modifier = Modifier) {
-    Text(
-        text = text,
-        color = KawaTheme.colors.textMuted,
-        style = MaterialTheme.typography.labelMedium,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = modifier,
-    )
-}
-
-@Composable
-internal fun SettingsActionRow(
-    title: String,
-    subtitle: String?,
-    icon: ImageVector,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    value: String? = null,
-    checked: Boolean? = null,
-    selector: Boolean = false,
-    focusRequester: FocusRequester? = null,
-    onFocusChanged: (Boolean) -> Unit = {},
-) {
-    TvClickable(
-        onClick = onClick,
-        modifier = modifier.fillMaxWidth(),
-        focusRequester = focusRequester,
-        onFocusChanged = onFocusChanged,
-    ) { focused ->
-        val colors = KawaTheme.colors
-        val background = if (focused) colors.surfaceFocused else colors.surface
-        val borderColor = if (focused) colors.focusRing else colors.outline
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(SettingsCardShape)
-                .background(background)
-                .border(if (focused) 2.dp else 1.dp, borderColor, SettingsCardShape)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier.width(20.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (focused) colors.textSecondary else colors.textMuted,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    color = colors.text,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (!subtitle.isNullOrBlank()) {
-                    Text(
-                        text = subtitle,
-                        color = colors.textSecondary,
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Clip,
-                        modifier = Modifier.basicMarquee(
-                            iterations = if (isHandheld() || focused) Int.MAX_VALUE else 0,
-                            repeatDelayMillis = 1400,
-                            initialDelayMillis = 600,
-                            velocity = 32.dp,
-                        ),
-                    )
-                }
-            }
-            if (!value.isNullOrBlank()) {
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    text = value,
-                    color = colors.textSecondary,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 220.dp),
-                )
-            }
-            if (checked != null) {
-                Spacer(Modifier.width(12.dp))
-                SettingsToggle(checked = checked, focused = focused)
-            } else {
-                Spacer(Modifier.width(12.dp))
-                Icon(
-                    imageVector = if (selector) KawaIcons.Selector else KawaIcons.ArrowRight,
-                    contentDescription = null,
-                    tint = if (focused) colors.textSecondary else colors.textMuted,
-                    modifier = Modifier.size(if (selector) 16.dp else 18.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingsToggle(checked: Boolean, focused: Boolean) {
-    val colors = KawaTheme.colors
-    val thumbOffset by animateDpAsState(
-        targetValue = if (checked) 20.dp else 0.dp,
-        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
-        label = "settingsToggleThumb",
-    )
-    val shape = RoundedCornerShape(13.dp)
-    Box(
-        modifier = Modifier
-            .size(width = 46.dp, height = 26.dp)
-            .clip(shape)
-            .background(if (checked) colors.accent else colors.surfaceRaised)
-            .border(
-                width = 1.dp,
-                color = if (focused) colors.focusRing else colors.outlineStrong,
-                shape = shape,
-            )
-            .padding(3.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Box(
-            Modifier
-                .offset(x = thumbOffset)
-                .size(20.dp)
-                .clip(CircleShape)
-                .background(if (checked) colors.onAccent else colors.textSecondary)
-        )
-    }
-}
-
-@Composable
-private fun SourceSelectRow(
-    source: Source,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    focusRequester: FocusRequester? = null,
-    onFocusChanged: (Boolean) -> Unit = {},
-) {
-    TvClickable(
-        onClick = onClick,
-        modifier = modifier.fillMaxWidth(),
-        focusRequester = focusRequester,
-        onFocusChanged = onFocusChanged,
-    ) { focused ->
-        val colors = KawaTheme.colors
-        val background = if (focused) colors.surfaceFocused else colors.surface
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(SettingsCardShape)
-                .background(background)
-                .border(
-                    if (focused) 2.dp else 1.dp,
-                    if (focused) colors.focusRing else colors.outline,
-                    SettingsCardShape,
-                )
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SettingsSourceAvatar(source, dimmed = !enabled)
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = source.displayName,
-                    color = if (enabled) colors.text else colors.textSecondary,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "${kindName(source.defaultKind)} · v${source.version}",
-                    color = colors.textSecondary,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.width(12.dp))
-            val minimum = source.requiredUpdate
-            if (minimum != null) {
-                Text(
-                    text = t("settings.source_update_required", minimum),
-                    color = colors.accent,
-                    style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier
-                        .background(colors.accent.copy(alpha = 0.12f), RoundedCornerShape(50))
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                )
-            } else {
-                SettingsToggle(checked = enabled, focused = focused)
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingsSourceAvatar(source: Source, dimmed: Boolean) {
-    // Locked sources may be absent from the ID lookup used by SourceAvatar.
-    val icon = source.icon.takeIf { source.requiredUpdate != null }
-    val context = LocalContext.current
-    val model = remember(icon, context) {
-        when {
-            icon == null -> null
-            icon.contains("://") || icon.startsWith("data:") -> icon
-            else -> context.resources.getIdentifier(
-                icon.removePrefix("drawable:"), "drawable", context.packageName,
-            ).takeIf { it != 0 }
-        }
-    }
-    if (model == null) {
-        SourceAvatar(source.id, source.displayName, 40.dp, dimmed = dimmed)
-    } else {
-        AsyncImage(
-            model = model,
-            contentDescription = source.displayName,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.size(40.dp).clip(RoundedCornerShape(26)).alpha(0.4f),
-        )
-    }
-}
-
-@Composable
 private fun systemLanguageName(): String =
     if (I18n.systemEffectiveLanguage == "de") t("settings.language.german") else t("settings.language.english")
 
@@ -1808,63 +1447,6 @@ private fun SubtitleLanguageDialog(
 
 private fun subtitleLanguageName(code: String, locale: Locale): String =
     Locale.forLanguageTag(code).getDisplayLanguage(locale)
-
-@Composable
-private fun LanguageOptionRow(
-    title: String,
-    isSelected: Boolean,
-    onSelect: () -> Unit,
-    modifier: Modifier = Modifier,
-    detail: String? = null,
-    requester: FocusRequester? = null,
-) {
-    val colors = KawaTheme.colors
-    TvClickable(
-        onClick = onSelect,
-        modifier = modifier.fillMaxWidth(),
-        focusRequester = requester,
-    ) { focused ->
-        val itemShape = RoundedCornerShape(10.dp)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(itemShape)
-                .background(if (focused) colors.surfaceFocused else Color.Transparent)
-                .then(
-                    if (focused) Modifier.border(2.dp, colors.focusRing, itemShape)
-                    else Modifier
-                )
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    color = if (focused || isSelected) colors.text else colors.textSecondary,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                )
-                if (detail != null) {
-                    Text(
-                        text = detail,
-                        color = colors.textMuted,
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            if (isSelected) {
-                Icon(
-                    imageVector = KawaIcons.Check,
-                    contentDescription = t("common.selected"),
-                    tint = colors.accent,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
-    }
-}
 
 @Composable
 private fun LanguagePickerDialog(

@@ -118,6 +118,7 @@ fun SearchScreen(
     val resultController = mem.resultGrid
     val scope = rememberCoroutineScope()
     val portrait = usePortraitScreenLayout()
+    val browse = rememberBrowseLayout(portrait)
     val navFocus = LocalFocusActiveNavTab.current
     val currentNavFocus = rememberUpdatedState(navFocus)
     val contentReturn = LocalContentFocusReturn.current
@@ -141,7 +142,7 @@ fun SearchScreen(
     genreController.itemCount = genres.size
     resultController.itemCount = results.size + if (loadMoreAvailable) 1 else 0
     resultController.fullSpanIndex = loadMoreIndex
-    val gridFocusMarginPx = with(LocalDensity.current) { 16.dp.roundToPx() }
+    val gridFocusMarginPx = with(LocalDensity.current) { BrowseLayout.focusMargin.roundToPx() }
     genreController.focusMarginPx = gridFocusMarginPx
     resultController.focusMarginPx = gridFocusMarginPx
     resultController.fullSpanHeightPx = with(LocalDensity.current) { 60.dp.roundToPx() }
@@ -199,7 +200,7 @@ fun SearchScreen(
             genres = memory
             return@LaunchedEffect
         }
-        val persisted = withContext(Dispatchers.IO) { ContentCache.loadGenres(source.id) }
+        val persisted = withContext(Dispatchers.IO) { ContentCache.loadGenres(source) }
         if (persisted != null) {
             UiCache.genres[source.id] = persisted
             genres = persisted
@@ -209,7 +210,7 @@ fun SearchScreen(
         UiCache.genres[source.id] = fetched
         genres = fetched
         if (fetched.isNotEmpty()) {
-            withContext(Dispatchers.IO) { ContentCache.saveGenres(source.id, fetched) }
+            withContext(Dispatchers.IO) { ContentCache.saveGenres(source, fetched) }
         }
     }
 
@@ -400,12 +401,12 @@ fun SearchScreen(
             loading = true
             val pageResult = runCatchingSafe {
                 val pageKey = "$requestKey|p:1"
-                val persisted = withContext(Dispatchers.IO) { ContentCache.loadMediaPage(source.id, pageKey) }
+                val persisted = withContext(Dispatchers.IO) { ContentCache.loadMediaPage(source, pageKey) }
                 if (persisted != null) {
                     persisted
                 } else {
                     source.search(q, page = 1, year = year).also { fetched ->
-                        withContext(Dispatchers.IO) { ContentCache.saveMediaPage(source.id, pageKey, fetched) }
+                        withContext(Dispatchers.IO) { ContentCache.saveMediaPage(source, pageKey, fetched) }
                     }
                 }
             }.getOrElse {
@@ -433,12 +434,12 @@ fun SearchScreen(
             val genre = activeGenre!!
             val pageResult = runCatchingSafe {
                 val pageKey = "$requestKey|p:1"
-                val persisted = withContext(Dispatchers.IO) { ContentCache.loadMediaPage(source.id, pageKey) }
+                val persisted = withContext(Dispatchers.IO) { ContentCache.loadMediaPage(source, pageKey) }
                 if (persisted != null) {
                     persisted
                 } else {
                     source.genre(genre.id, page = 1, year = year).also { fetched ->
-                        withContext(Dispatchers.IO) { ContentCache.saveMediaPage(source.id, pageKey, fetched) }
+                        withContext(Dispatchers.IO) { ContentCache.saveMediaPage(source, pageKey, fetched) }
                     }
                 }
             }.getOrElse {
@@ -501,7 +502,7 @@ fun SearchScreen(
                 val pageKey = "$snapshotKey|p:$nextPage"
                 val result = runCatchingSafe {
                     val persisted = withContext(Dispatchers.IO) {
-                        ContentCache.loadMediaPage(source.id, pageKey)
+                        ContentCache.loadMediaPage(source, pageKey)
                     }
                     if (persisted != null) {
                         persisted
@@ -516,7 +517,7 @@ fun SearchScreen(
                             else -> MediaPage(emptyList(), nextPage, false)
                         }
                         withContext(Dispatchers.IO) {
-                            ContentCache.saveMediaPage(source.id, pageKey, fetched)
+                            ContentCache.saveMediaPage(source, pageKey, fetched)
                         }
                         fetched
                     }
@@ -806,12 +807,12 @@ fun SearchScreen(
     }
 
     KawaBackground {
-        Column(Modifier.fillMaxSize().padding(horizontal = if (portrait) 16.dp else 40.dp)) {
-            Spacer(Modifier.height(if (portrait) 12.dp else 22.dp))
+        Column(Modifier.fillMaxSize().padding(horizontal = browse.gutter)) {
+            Spacer(Modifier.height(browse.headingTop))
             Text(
                 text = headerTitle,
                 color = Palette.Text,
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.browseHeading,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -951,12 +952,12 @@ fun SearchScreen(
                         }
 
                         else -> BoxWithConstraints(Modifier.fillMaxSize()) {
-                            val spacing = if (portrait) 12.dp else 16.dp
+                            val spacing = browse.cardGap
                             val landscape = isLandscapeCover(source.id)
                             val columns = if (landscape && !portrait) 4 else responsiveGridColumns(
                                 maxWidth,
                                 spacing,
-                                minCardWidth = coverGridMinCardWidth(landscape),
+                                minCardWidth = browse.gridMinCardWidth(landscape),
                                 minColumns = if (portrait) 2 else MinGridColumns,
                             )
                             resultController.columns = columns
@@ -989,8 +990,8 @@ fun SearchScreen(
                             }
                             val cardWidth = (maxWidth - spacing * (columns - 1)) / columns
                             val cardHeight = coverCardHeight(cardWidth, landscape)
-                            val hPad = cardWidth * 0.025f + 2.dp
-                            val vPad = cardHeight * 0.025f + 2.dp
+                            val hPad = BrowseLayout.focusInset(cardWidth)
+                            val vPad = BrowseLayout.focusInset(cardHeight)
                             CompositionLocalProvider(LocalManagedFocusScroll provides true) {
                                 LazyVerticalGrid(
                                     columns = GridCells.Fixed(columns),
@@ -1015,12 +1016,12 @@ fun SearchScreen(
                                             )
                                         ),
                                     horizontalArrangement = Arrangement.spacedBy(spacing),
-                                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(BrowseLayout.gridRowGap),
                                     contentPadding = PaddingValues(
                                         start = hPad,
                                         end = hPad,
                                         top = vPad,
-                                        bottom = vPad + 24.dp + dockPadding,
+                                        bottom = vPad + BrowseLayout.gridBottom + dockPadding,
                                     ),
                                 ) {
                                     itemsIndexed(

@@ -9,10 +9,13 @@ internal data class RepoRecord(
     val version: String?,
     val updatedAt: String?,
     val json: String?,
-    val sources: List<ConfigurableSource>,
+    val sources: List<Source>,
     val error: String? = null,
     val fetchedAt: Long? = null,
 ) {
+    fun canInstallOver(previous: RepoRecord?): Boolean =
+        sources.isNotEmpty() && (error == null || previous?.sources.isNullOrEmpty())
+
     fun status(): SourceRepoStatus = SourceRepoStatus(
         id = id,
         name = name,
@@ -45,14 +48,42 @@ internal fun parseRepositoryManifest(json: String, url: String): RepoRecord {
         val repoName = root.optString("name", repoId)
         val version = root.optString("version", "").takeIf { it.isNotBlank() }
         val updatedAt = root.optString("updatedAt", "").takeIf { it.isNotBlank() }
-        val parsed = ArrayList<ConfigurableSource>()
+        val parsed = ArrayList<Source>()
+        val ids = HashSet<String>()
         val errors = ArrayList<String>()
         root.optJSONArray("sources")?.let { arr ->
             for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
+                val obj = arr.optJSONObject(i)
+                if (obj == null) {
+                    errors.add("[$i]: ${t("repo.invalid_definition")}")
+                    continue
+                }
                 val sourceId = obj.optString("id", "?")
-                runCatching { SourcePackageParser.parseSource(obj, repoId, url) }
-                    .onSuccess { parsed.add(ConfigurableSource(it)) }
+                runCatching {
+                    val id = obj.strOrNull("id")
+                    require(!id.isNullOrBlank() && id !in ids) { t("repo.invalid_definition") }
+                    repositorySource(
+                        minimum = obj.strOrNull("minAppVersion"),
+                        current = com.philippgitpush.kawa.BuildConfig.VERSION_NAME,
+                        locked = { minimum ->
+                            LockedRepositorySource(
+                                id, obj.strOrNull("name") ?: id, obj.optString("version", "1.0.0"),
+                                when (obj.optString("kind").lowercase()) {
+                                    "series", "serie" -> MediaKind.SERIES
+                                    "movie", "film", "filme" -> MediaKind.MOVIE
+                                    else -> MediaKind.ANIME
+                                },
+                                minimum, obj.strOrNull("language"), obj.strOrNull("baseUrl").orEmpty(),
+                            )
+                        },
+                    ) {
+                        RevisionedSource(
+                            ConfigurableSource(SourcePackageParser.parseSource(obj, repoId, url)),
+                            definitionRevision(url, repoId, version, obj.toString()),
+                        )
+                    }
+                }
+                    .onSuccess { ids.add(it.id); parsed.add(it) }
                     .onFailure {
                         errors.add(
                             "$sourceId: ${
@@ -62,6 +93,7 @@ internal fun parseRepositoryManifest(json: String, url: String): RepoRecord {
                     }
             }
         }
+        if (parsed.isEmpty() && errors.isEmpty()) errors.add(t("repo.invalid_definition"))
         RepoRecord(
             id = repoId,
             name = repoName,

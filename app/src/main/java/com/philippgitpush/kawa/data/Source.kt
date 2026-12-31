@@ -6,6 +6,7 @@ interface Source {
     val defaultKind: MediaKind
     val baseUrl: String
     val version: String get() = "1.0.0"
+    val contentRevision: String get() = version
     val requiredUpdate: String? get() = null
     val language: String? get() = null
     val colorInt: Int? get() = null

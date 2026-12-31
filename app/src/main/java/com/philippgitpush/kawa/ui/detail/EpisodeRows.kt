@@ -48,12 +48,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import com.philippgitpush.kawa.data.EpisodeItem
 import com.philippgitpush.kawa.data.EpisodeLanguageKind
 import com.philippgitpush.kawa.data.ProgressEntry
@@ -542,7 +545,10 @@ private fun EpisodeThumbnail(
 
         if (model != null && !failed) {
             AsyncImage(
-                model = model,
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(model)
+                    .crossfade(220)
+                    .build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 onLoading = { loaded = false },

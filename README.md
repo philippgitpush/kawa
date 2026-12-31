@@ -4,11 +4,11 @@
 > anywhere else — this repository is the only official place to get it. Kawa is provided as-is
 > and must not be used for anything illegal.
 
-Kawa is a media browser and player for Android TV. It has no built-in sources and no built-in
-content: everything it shows comes from **source repositories that you add yourself**.
+Kawa is a media browser and player designed primarily for **Android TV**.
+Support for Android phones and tablets is experimental.
 
-Kawa is made for the couch. It is easy to navigate with a normal TV remote and lets you
-configure which sources it uses, how they are displayed, and what appears on your home screen.
+Kawa comes with no built-in sources or content. You choose which **source repositories**
+to add, how they’re displayed and what appears on your home screen.
 
 ## How it works
 
@@ -62,18 +62,10 @@ available through them.
 
 ## For developers
 
-Kawa is written in Kotlin with Jetpack Compose and Media3/ExoPlayer. Minimum Android version is
-7.0 (`minSdk 24`).
+Kawa uses Kotlin, Jetpack Compose and Media3. It runs on Android 7.0 or later.
 
-Build a debug APK (Android SDK and a JDK required):
-
-```sh
-JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ./gradlew :app:assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-```
-
-Source repositories are plain JSON files loaded at runtime. The format is documented in
-[SOURCE_REPOS.md](SOURCE_REPOS.md).
+- Build a debug APK: `./gradlew :app:assembleDebug`
+- [Create a source repository](SOURCE_REPOS.md)
 
 ## Third-party software and attributions
 

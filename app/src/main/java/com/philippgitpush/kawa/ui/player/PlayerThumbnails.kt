@@ -64,14 +64,20 @@ internal suspend fun downloadThumbnail(url: String, outFile: File): String? = wi
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
-internal suspend fun captureVideoFrame(view: PlayerView?, outFile: File): String? {
+internal suspend fun captureVideoFrame(view: PlayerView?, outFile: File, stillCurrent: () -> Boolean): String? {
     val surface = (view?.videoSurfaceView as? SurfaceView) ?: return null
+    val w = surface.width
+    val h = surface.height
+    if (w <= 0 || h <= 0 || !surface.holder.surface.isValid) return null
+    // PixelCopy scales to the destination. Preserve aspect ratio for the final center crop.
+    val scale = minOf(1.0, 720.0 / maxOf(w, h), maxOf(480.0 / w, 270.0 / h))
     val bitmap = withContext(Dispatchers.Default) capture@{
         try {
-            val w = surface.width
-            val h = surface.height
-            if (w <= 0 || h <= 0) return@capture null
-            val full = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val full = Bitmap.createBitmap(
+                kotlin.math.round(w * scale).toInt().coerceAtLeast(1),
+                kotlin.math.round(h * scale).toInt().coerceAtLeast(1),
+                Bitmap.Config.ARGB_8888,
+            )
             val ok = withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine<Boolean> { cont ->
                     try {
@@ -87,32 +93,35 @@ internal suspend fun captureVideoFrame(view: PlayerView?, outFile: File): String
                 full.recycle()
                 return@capture null
             }
+            if (full.width == 480 && full.height == 270) return@capture full
             val scaled = centerCrop(full, 480, 270)
             if (scaled !== full) full.recycle()
             scaled
-        } catch (_: Throwable) {
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
             null
         }
     } ?: return null
-    val savedPath = withContext(Dispatchers.IO) {
-        val tmp = File(outFile.parentFile, outFile.name + ".tmp")
-        try {
+    var staged: File? = null
+    try {
+        val tmp = withContext(Dispatchers.IO) {
             outFile.parentFile?.mkdirs()
-            FileOutputStream(tmp).use { out -> bitmap.compress(Bitmap.CompressFormat.JPEG, 82, out) }
-            if (outFile.exists()) outFile.delete()
-            if (!tmp.renameTo(outFile)) {
-                tmp.copyTo(outFile, overwrite = true)
-                tmp.delete()
-            }
-            outFile.absolutePath
-        } catch (_: Throwable) {
-            runCatching { tmp.delete() }
-            null
-        } finally {
-            bitmap.recycle()
-        }
+            val file = File.createTempFile("preview", ".tmp", outFile.parentFile)
+            staged = file
+            val encoded = FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.JPEG, 82, it) }
+            file.takeIf { encoded && it.length() > 0L }
+        } ?: return null
+        // Publish only after rechecking ownership on the player thread, without suspending again.
+        if (!stillCurrent() || !tmp.renameTo(outFile)) return null
+        staged = null
+        return outFile.absolutePath
+    } catch (_: java.io.IOException) {
+        return null
+    } finally {
+        bitmap.recycle()
+        staged?.delete()
     }
-    return savedPath?.takeIf { path -> File(path).let { it.exists() && it.length() > 0L } }
 }
 
 private fun centerCrop(src: Bitmap, targetW: Int, targetH: Int): Bitmap {

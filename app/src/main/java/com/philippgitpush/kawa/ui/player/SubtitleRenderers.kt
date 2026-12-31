@@ -15,6 +15,7 @@ internal class SubtitleRenderers(context: Context) : DefaultRenderersFactory(con
     @Volatile
     var delaySeconds: Int = 0
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.ExperimentalApi::class)
     override fun buildTextRenderers(
         context: Context,
         output: TextOutput,

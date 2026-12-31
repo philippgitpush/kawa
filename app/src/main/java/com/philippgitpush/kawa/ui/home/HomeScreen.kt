@@ -114,7 +114,7 @@ fun HomeScreen(
     val listState = remember(source.id) {
         NavigationMemory.homeListStates.getOrPut(source.id) {
             LazyListState(
-                cacheWindow = LazyLayoutCacheWindow(ahead = 600.dp, behind = 600.dp)
+                cacheWindow = LazyLayoutCacheWindow(ahead = 200.dp, behind = 200.dp)
             )
         }
     }

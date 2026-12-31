@@ -141,7 +141,7 @@ fun PerfOverlayHost() {
                     ram = previous.ram.plusSample(s.pssMb.toFloat()),
                 ),
             )
-            delay(350L)
+            delay(1_000L)
         }
     }
     val snapshot = hud.snapshot
@@ -364,7 +364,8 @@ private fun formatDetails(s: PerfSnapshot, deviceLines: String): String {
     sb.append("Java ").append(s.heapUsedMb).append('/').append(s.heapMaxMb).append("MB")
     sb.append(" · Nat ").append(s.nativePssMb).append("MB\n")
     if (s.totalRamMb > 0) {
-        sb.append(t("perf_overlay.free_ram_prefix")).append(s.availRamMb).append('/').append(s.totalRamMb).append("MB\n")
+        sb.append(t("perf_overlay.free_ram_prefix")).append(s.availRamMb).append('/').append(s.totalRamMb)
+            .append("MB\n")
     }
     if (s.coilMemUsedMb >= 0 || s.coilDiskUsedMb >= 0) {
         sb.append("Coil")

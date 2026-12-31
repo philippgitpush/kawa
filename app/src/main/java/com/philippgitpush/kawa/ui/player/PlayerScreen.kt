@@ -209,10 +209,7 @@ fun PlayerScreen(
         }
     }
 
-    var controlsVisible by remember { mutableStateOf(true) }
-    val lastInteraction = remember { longArrayOf(System.currentTimeMillis()) }
-    var controlsFocused by remember { mutableStateOf(false) }
-    var scrubbing by remember { mutableStateOf(false) }
+    val controls = remember { PlayerControlState() }
     var skipFocused by remember { mutableStateOf(false) }
     var skipDismissFocused by remember { mutableStateOf(false) }
     var rootHasFocus by remember { mutableStateOf(false) }
@@ -245,6 +242,8 @@ fun PlayerScreen(
             )?.thumbnailPath
         )
     }
+    val sessionProfile = remember(exo) { Store.activeProfileId }
+    val lastProgress = remember(exo) { mutableStateOf<ProgressSample?>(null) }
     val queuedThumbRequests = remember { HashSet<String>() }
 
     val rootFocus = remember { FocusRequester() }
@@ -288,22 +287,20 @@ fun PlayerScreen(
     fun focusRootClean() {
         if (phase is Phase.Ready && (menuOpen || upNextVisible || skipOverlayVisible)) return
         if (phase is Phase.Ready) {
-            controlsVisible = false
-            controlsFocused = false
+            controls.hide()
         }
         scope.launch { requestFocusNow(rootFocus, attempts = 20) }
     }
 
     fun hideControls() {
-        controlsVisible = false
-        controlsFocused = false
+        controls.hide()
         focusRootClean()
     }
 
     fun openControlsAndFocus(target: FocusRequester) {
-        lastInteraction[0] = System.currentTimeMillis()
-        controlsVisible = true
-        controlsFocused = false
+        controls.interact()
+        controls.show()
+        controls.clearFocus()
         scope.launch {
             withFrameNanos { }
             requestFocusNow(target, attempts = 30)
@@ -322,8 +319,8 @@ fun PlayerScreen(
                 requestFocusNow(upNextFocus, attempts = 30)
                 return@launch
             }
-            if (phase is Phase.Ready && controlsVisible) {
-                if (force || !controlsFocused) requestFocusNow(playPauseFocus, attempts = 30)
+            if (phase is Phase.Ready && controls.visible) {
+                if (force || !controls.focused) requestFocusNow(playPauseFocus, attempts = 30)
             } else if (phase is Phase.Ready) {
                 requestFocusNow(rootFocus, attempts = 20)
             }
@@ -334,13 +331,13 @@ fun PlayerScreen(
         val opener = menuSection
         menuOpen = false
         menuSection = null
-        controlsVisible = true
-        lastInteraction[0] = System.currentTimeMillis()
+        controls.show()
+        controls.interact()
         if (!restoreFocus) return
         val requester = opener?.let { actionFocuses[it] }
         scope.launch {
             val ok = requester != null && requestFocusNow(requester, attempts = 40)
-            if (!ok && !menuOpen && controlsVisible && phase is Phase.Ready) {
+            if (!ok && !menuOpen && controls.visible && phase is Phase.Ready) {
                 if (!requestFocusNow(playPauseFocus, attempts = 20)) focusRootClean()
             }
         }
@@ -360,7 +357,7 @@ fun PlayerScreen(
         val key = route.media.sourceId + "|" + seasonId
         UiCache.cachedEpisodes(key)?.let { return it }
         val persisted = withContext(Dispatchers.IO) {
-            ContentCache.loadEpisodes(route.media.sourceId, seasonId)
+            ContentCache.loadEpisodes(source, seasonId)
         }
         if (persisted != null && persisted.isNotEmpty()) {
             UiCache.episodes[key] = persisted
@@ -370,7 +367,7 @@ fun PlayerScreen(
         if (fetched.isNotEmpty()) {
             UiCache.episodes[key] = fetched
             withContext(Dispatchers.IO) {
-                ContentCache.saveEpisodes(route.media.sourceId, seasonId, fetched)
+                ContentCache.saveEpisodes(source, seasonId, fetched)
             }
         }
         return fetched
@@ -378,11 +375,12 @@ fun PlayerScreen(
 
     fun queueUpNext(target: EpisodeTarget?) {
         if (route.media.kind == MediaKind.MOVIE || currentEpisode == null) return
+        if (Store.activeProfileId != sessionProfile) return
         val next = target ?: return
         val key = progressKey(source.id, route.media.id, next.seasonNumber, next.episode.number)
         val existing = Store.getProgress(key)
         if (existing != null && (existing.watched || existing.positionMs > 0L || existing.durationMs > 0L)) return
-        val file = Store.frameFile(Store.activeProfileId, key)
+        val file = Store.frameFile(sessionProfile, key)
         if (!file.exists() || file.length() <= 0L) {
             val previous = framePath ?: Store.getProgress(currentProgressKey())?.thumbnailPath
             val sourceFile = previous?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
@@ -436,18 +434,24 @@ fun PlayerScreen(
             }
             val url = thumbs[next.episode.number] ?: return@launch
             val saved = downloadThumbnail(url, file) ?: return@launch
-            Store.saveUpNext(entry.copy(thumbnailPath = saved))
+            if (Store.activeProfileId == sessionProfile) Store.saveUpNext(entry.copy(thumbnailPath = saved))
         }
     }
 
-    fun saveProgressNow(frameOverride: String? = null) {
-        if (phase !is Phase.Ready) return
+    fun saveProgressNow(finalSave: Boolean = true) {
+        if (phase !is Phase.Ready || Store.activeProfileId != sessionProfile) return
         val pos = currentPlaybackPosition() ?: return
         val durRaw = runCatching { exo.duration }.getOrDefault(0L)
         val dur = if (durRaw == C.TIME_UNSET) 0L else durRaw
         if (pos <= 1000) return
         val ep = currentEpisode
         val key = currentProgressKey()
+        val next = nextEpisodeTarget ?: upNextTarget
+        val sample = ProgressSample(
+            PlaybackOwner(sessionProfile, playbackId()), pos, dur,
+            framePath ?: Store.getProgress(key)?.thumbnailPath, next?.episode?.id,
+        )
+        if (!sample.needsWrite(lastProgress.value, finalSave)) return
         val entry = ProgressEntry(
             key = key,
             sourceId = source.id,
@@ -457,7 +461,7 @@ fun PlayerScreen(
             episodeTitle = ep?.title,
             poster = route.media.poster,
             banner = route.media.banner,
-            thumbnailPath = frameOverride ?: framePath ?: Store.getProgress(key)?.thumbnailPath,
+            thumbnailPath = sample.thumbnail,
             season = currentSeasonNumber,
             episode = ep?.number,
             episodeId = ep?.id ?: route.media.id,
@@ -465,9 +469,9 @@ fun PlayerScreen(
             durationMs = dur,
             updatedAt = System.currentTimeMillis(),
         )
-        val finished = dur > 0L && pos > 0L && dur - pos <= Store.WATCHED_REMAINING_MS
-        if (finished) queueUpNext(nextEpisodeTarget ?: upNextTarget)
+        if (sample.complete) queueUpNext(next)
         Store.saveProgress(entry)
+        lastProgress.value = sample
     }
 
     fun cancelCaptcha(session: CaptchaSession) {
@@ -499,7 +503,7 @@ fun PlayerScreen(
         val clamped = if (dur > 0) target.coerceAtMost(dur) else target
         exo.seekTo(clamped)
         clock.positionMs = clamped
-        controlsVisible = true
+        controls.show()
     }
 
     fun seekTo(targetMs: Long) {
@@ -508,8 +512,8 @@ fun PlayerScreen(
         val clamped = if (dur > 0) targetMs.coerceIn(0L, dur) else targetMs.coerceAtLeast(0L)
         exo.seekTo(clamped)
         clock.positionMs = clamped
-        controlsVisible = true
-        lastInteraction[0] = System.currentTimeMillis()
+        controls.show()
+        controls.interact()
     }
 
     fun togglePlay() {
@@ -531,7 +535,7 @@ fun PlayerScreen(
             }
             exo.play()
         }
-        controlsVisible = true
+        controls.show()
     }
 
     suspend fun loadSeasons(): List<SeasonRef> {
@@ -539,7 +543,7 @@ fun PlayerScreen(
         val key = route.media.sourceId + "|" + route.media.id
         UiCache.details[key]?.takeIf { it.seasons.isNotEmpty() }?.let { return it.seasons }
         val persisted = withContext(Dispatchers.IO) {
-            ContentCache.loadDetails(route.media.sourceId, route.media.id)
+            ContentCache.loadDetails(source, route.media.id)
         }
         if (persisted != null && persisted.seasons.isNotEmpty()) {
             UiCache.details[key] = persisted
@@ -548,7 +552,7 @@ fun PlayerScreen(
         val fetched = runCatchingSafe { source.details(route.media) }.getOrNull() ?: return emptyList()
         UiCache.details[key] = fetched
         withContext(Dispatchers.IO) {
-            ContentCache.saveDetails(route.media.sourceId, route.media.id, fetched)
+            ContentCache.saveDetails(source, route.media.id, fetched)
         }
         return fetched.seasons
     }
@@ -665,14 +669,13 @@ fun PlayerScreen(
         currentPlaybackPosition()?.let { startAtMs = it }
         clearOverlays(resetSkipDismissed = true)
         pendingEpisodeTarget = null
-        controlsVisible = false
-        controlsFocused = false
+        controls.hide()
         ended = false
         playbackError = null
         activeCaptcha?.let { CaptchaBroker.markFailed(it.id, t("status.cancelled")) }
         activeCaptcha = null
         triedKeys = if (markPreviousTried) setOf(server.playUrl, previous.playUrl) else setOf(server.playUrl)
-        lastInteraction[0] = System.currentTimeMillis()
+        controls.interact()
         phase = Phase.Resolving
         currentServer = server
         requestTick++
@@ -684,8 +687,7 @@ fun PlayerScreen(
         if (phase is Phase.Ready) runCatching { saveProgressNow() }
         clearOverlays(resetSkipDismissed = true)
         pendingEpisodeTarget = null
-        controlsVisible = false
-        controlsFocused = false
+        controls.hide()
         val failed = currentServer
         val newTried = triedKeys + failed.playUrl
         triedKeys = newTried
@@ -745,8 +747,7 @@ fun PlayerScreen(
         clearOverlays(resetSkipDismissed = true)
         pendingEpisodeTarget = null
         skipSegments = emptyList()
-        controlsVisible = false
-        controlsFocused = false
+        controls.hide()
         scope.launch {
             runCatchingSafe {
                 val next = target.episode
@@ -808,7 +809,7 @@ fun PlayerScreen(
                 skipFocused = false
                 skipDismissFocused = false
             }
-            if (!menuOpen && !controlsVisible && !nextLoading) {
+            if (!menuOpen && !controls.visible && !nextLoading) {
                 upNextPendingShow = false
                 upNextVisible = true
             } else {
@@ -905,8 +906,7 @@ fun PlayerScreen(
         activeSkipSegment = null
         skipFocused = false
         skipDismissFocused = false
-        controlsVisible = false
-        controlsFocused = false
+        controls.hide()
         focusRootClean()
     }
 
@@ -928,7 +928,7 @@ fun PlayerScreen(
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_ENDED) {
                     ended = true
-                    controlsVisible = false
+                    controls.hide(clearFocusNow = false)
                     runCatching { saveProgressNow() }
                     scope.launch { handleEnded() }
                 }
@@ -1117,8 +1117,8 @@ fun PlayerScreen(
     }
 
     // Only poll the player clock while the scrubber is actually on screen and the app is resumed.
-    LaunchedEffect(phase, controlsVisible, menuOpen, lifecycleOwner, ui.isPlaying, positionRevision.intValue) {
-        if (phase !is Phase.Ready || !controlsVisible || menuOpen) return@LaunchedEffect
+    LaunchedEffect(phase, controls.visible, menuOpen, lifecycleOwner, ui.isPlaying, positionRevision.intValue) {
+        if (phase !is Phase.Ready || !controls.visible || menuOpen) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 val pos = exo.currentPosition.coerceAtLeast(0L)
@@ -1131,48 +1131,27 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(phase, lifecycleOwner) {
-        if (phase !is Phase.Ready && phase !is Phase.Captcha) return@LaunchedEffect
-        while (true) {
-            delay(3000)
-            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                saveProgressNow()
-            }
-        }
+    if (phase is Phase.Ready && !ended) {
+        PlayerPersistence(
+            player = exo,
+            owner = PlaybackOwner(sessionProfile, playbackId()),
+            key = currentProgressKey(),
+            playing = ui.isPlaying,
+            revision = positionRevision.intValue,
+            view = { playerViewRef[0] },
+            currentId = { playbackId() },
+            save = { path ->
+                if (path != null) framePath = path
+                saveProgressNow(finalSave = false)
+            },
+        )
     }
 
-    // Grabs a still from the live video every ~12s so continue-watching shows a 16:9 preview.
-    LaunchedEffect(lifecycleOwner) {
-        var first = true
+    LaunchedEffect(controls.visible, menuOpen, phase, controls.scrubbing, ui.isPlaying) {
         while (true) {
-            delay(if (first) 7_000 else 20_000)
-            first = false
-            if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) continue
-            if (phase !is Phase.Ready || ended) continue
-            val playing = runCatching { exo.isPlaying }.getOrDefault(false)
-            val hasVideo = runCatching { exo.videoSize.width > 0 && exo.videoSize.height > 0 }.getOrDefault(false)
-            if (!playing || !hasVideo) continue
-            val id = playbackId()
-            if (exo.currentMediaItem?.mediaId != id) continue
-            val key = currentProgressKey()
-            val file = Store.frameFile(Store.activeProfileId, key)
-            val saved = captureVideoFrame(playerViewRef[0], file)
-            if (saved != null && playbackId() == id && exo.currentMediaItem?.mediaId == id) {
-                framePath = saved
-                saveProgressNow(saved)
-            }
-        }
-    }
-
-    // Hide the controls after a period without any remote input. Focusing a control does not
-    // count as activity by itself: on TV focus always sits on a control while controls are open.
-    LaunchedEffect(controlsVisible, menuOpen, phase, scrubbing, ui.isPlaying) {
-        if (!controlsVisible || menuOpen || phase !is Phase.Ready || scrubbing) return@LaunchedEffect
-        while (ui.isPlaying) {
-            val remaining = 4500L - (System.currentTimeMillis() - lastInteraction[0])
-            if (remaining <= 0L) {
-                controlsVisible = false
-                controlsFocused = false
+            val remaining = controls.autoHideDelayMs(phase is Phase.Ready, menuOpen, ui.isPlaying) ?: break
+            if (remaining == 0L) {
+                controls.hide()
                 if (!upNextVisible && !skipOverlayVisible && !ended) {
                     scope.launch { requestFocusNow(rootFocus, attempts = 20) }
                 }
@@ -1182,8 +1161,8 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(controlsVisible, menuOpen, upNextVisible, nextLoading) {
-        if (!controlsVisible || menuOpen || upNextVisible || nextLoading) controlsFocused = false
+    LaunchedEffect(controls.visible, menuOpen, upNextVisible, nextLoading) {
+        if (!controls.visible || menuOpen || upNextVisible || nextLoading) controls.clearFocus()
     }
 
     LaunchedEffect(phase, currentServer, visibleTextTracks, onlineTracks, subtitlesByDefault) {
@@ -1202,18 +1181,17 @@ fun PlayerScreen(
 
     LaunchedEffect(phase) {
         if (phase is Phase.Ready) {
-            controlsVisible = true
-            controlsFocused = false
-            lastInteraction[0] = System.currentTimeMillis()
+            controls.show()
+            controls.clearFocus()
+            controls.interact()
             val ok = requestFocusNow(playPauseFocus, attempts = 40)
-            if (!ok && phase is Phase.Ready && controlsVisible && !menuOpen && !upNextVisible && !skipOverlayVisible) {
-                controlsVisible = false
+            if (!ok && phase is Phase.Ready && controls.visible && !menuOpen && !upNextVisible && !skipOverlayVisible) {
+                controls.hide(clearFocusNow = false)
                 focusRootClean()
             }
         } else {
             clearOverlays()
-            controlsVisible = false
-            controlsFocused = false
+            controls.hide()
             skipFocused = false
             skipDismissFocused = false
         }
@@ -1221,14 +1199,14 @@ fun PlayerScreen(
 
     LaunchedEffect(menuOpen) {
         if (menuOpen) {
-            controlsVisible = true
-            lastInteraction[0] = System.currentTimeMillis()
+            controls.show()
+            controls.interact()
         }
     }
 
     LaunchedEffect(ended, upNextVisible, nextLoading) {
         if (ended && !upNextVisible && !nextLoading && phase is Phase.Ready) {
-            if (!controlsVisible) requestFocusNow(rootFocus, attempts = 20)
+            if (!controls.visible) requestFocusNow(rootFocus, attempts = 20)
         }
     }
 
@@ -1237,14 +1215,14 @@ fun PlayerScreen(
         upNextVisible,
         upNextTarget?.episode?.id,
         menuOpen,
-        controlsVisible,
-        controlsFocused,
+        controls.visible,
+        controls.focused,
         skipOverlayVisible,
         nextLoading,
         phase,
     ) {
         if (phase !is Phase.Ready) return@LaunchedEffect
-        if (upNextPendingShow && upNextTarget != null && !menuOpen && !controlsVisible && !nextLoading) {
+        if (upNextPendingShow && upNextTarget != null && !menuOpen && !controls.visible && !nextLoading) {
             upNextPendingShow = false
             if (skipOverlayVisible) {
                 skipOverlayVisible = false
@@ -1254,7 +1232,7 @@ fun PlayerScreen(
             }
             upNextVisible = true
         }
-        if (upNextVisible && upNextTarget != null && !menuOpen && !skipOverlayVisible && !nextLoading && !controlsVisible) {
+        if (upNextVisible && upNextTarget != null && !menuOpen && !skipOverlayVisible && !nextLoading && !controls.visible) {
             requestFocusNow(upNextFocus, attempts = 40)
         }
     }
@@ -1262,14 +1240,14 @@ fun PlayerScreen(
     LaunchedEffect(
         skipOverlayVisible,
         activeSkipSegment?.id,
-        controlsFocused,
-        controlsVisible,
+        controls.focused,
+        controls.visible,
         menuOpen,
         upNextVisible,
         phase,
     ) {
         val seg = activeSkipSegment
-        if (phase !is Phase.Ready || !skipOverlayVisible || seg == null || menuOpen || upNextVisible || controlsFocused || controlsVisible) {
+        if (phase !is Phase.Ready || !skipOverlayVisible || seg == null || menuOpen || upNextVisible || controls.focused || controls.visible) {
             return@LaunchedEffect
         }
         requestFocusNow(skipFocus, attempts = 40)
@@ -1413,7 +1391,7 @@ fun PlayerScreen(
             phase is Phase.NoStream -> onBackToOverview()
             menuOpen -> closeMenu(restoreFocus = true)
             upNextVisible -> dismissUpNext()
-            phase is Phase.Ready && controlsVisible -> hideControls()
+            phase is Phase.Ready && controls.visible -> hideControls()
 
             else -> {
                 saveProgressNow()
@@ -1445,7 +1423,7 @@ fun PlayerScreen(
     }
 
     val rootFocusEnabled = phase is Phase.Ready &&
-            !menuOpen && !upNextVisible && !controlsVisible && !skipOverlayVisible
+            !menuOpen && !upNextVisible && !controls.visible && !skipOverlayVisible
 
     Box(
         Modifier
@@ -1459,14 +1437,14 @@ fun PlayerScreen(
             }
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown) {
-                    lastInteraction[0] = System.currentTimeMillis()
+                    controls.interact()
                     if (isDirectionKey(event.key)) UiSounds.noteDirectionKey()
                 }
                 false
             }
             .onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
-                lastInteraction[0] = System.currentTimeMillis()
+                controls.interact()
                 if (!rootHasFocus || phase !is Phase.Ready) return@onKeyEvent false
                 if (menuOpen || nextLoading || upNextVisible || skipOverlayVisible) return@onKeyEvent false
                 if (event.key == Key.DirectionUp && event.nativeKeyEvent.repeatCount > 0) return@onKeyEvent true
@@ -1479,13 +1457,13 @@ fun PlayerScreen(
                         }
 
                         Key.DirectionUp -> {
-                            controlsVisible = true
+                            controls.show()
                             scope.launch { requestFocusNow(playPauseFocus) }
                             true
                         }
 
                         Key.DirectionDown -> {
-                            controlsVisible = true
+                            controls.show()
                             scope.launch { requestFocusNow(scrubberFocus) }
                             true
                         }
@@ -1494,30 +1472,30 @@ fun PlayerScreen(
                         else -> false
                     }
                 }
-                if (!controlsVisible) {
+                if (!controls.visible) {
                     when (event.key) {
                         Key.DirectionLeft -> {
                             seekBy(-10_000)
-                            controlsVisible = true
+                            controls.show()
                             scope.launch { requestFocusNow(scrubberFocus) }
                             true
                         }
 
                         Key.DirectionRight -> {
                             seekBy(10_000)
-                            controlsVisible = true
+                            controls.show()
                             scope.launch { requestFocusNow(scrubberFocus) }
                             true
                         }
 
                         Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Spacebar, Key.DirectionUp -> {
-                            controlsVisible = true
+                            controls.show()
                             scope.launch { requestFocusNow(playPauseFocus) }
                             true
                         }
 
                         Key.DirectionDown -> {
-                            controlsVisible = true
+                            controls.show()
                             scope.launch { requestFocusNow(scrubberFocus) }
                             true
                         }
@@ -1563,9 +1541,9 @@ fun PlayerScreen(
                     Modifier.pointerInput(Unit) {
                         detectTapGestures {
                             if (phase !is Phase.Ready || menuOpen || upNextVisible ||
-                                skipOverlayVisible || nextLoading || controlsVisible
+                                skipOverlayVisible || nextLoading || controls.visible
                             ) return@detectTapGestures
-                            lastInteraction[0] = System.currentTimeMillis()
+                            controls.interact()
                             openControlsAndFocus(playPauseFocus)
                         }
                     }
@@ -1585,7 +1563,7 @@ fun PlayerScreen(
         when (val p = phase) {
             is Phase.Resolving -> LoadingBox(
                 showBackdrop = true,
-                label = if (triedKeys.isEmpty()) t("stream.loading") else t(
+                label = if (triedKeys.none { it != currentServer.playUrl }) t("stream.loading") else t(
                     "player.trying_other_stream",
                     currentServer.provider
                 )
@@ -1619,7 +1597,7 @@ fun PlayerScreen(
                         )
                     }
                 }
-                if (controlsVisible && !menuOpen && !upNextVisible && !nextLoading) {
+                if (controls.visible && !menuOpen && !upNextVisible && !nextLoading) {
                     val ep = currentEpisode
                     val seasonNumber = currentSeasonNumber
                     val subtitle = remember(ep, seasonNumber, route.media.kind, I18n.effectiveLanguage) {
@@ -1680,15 +1658,15 @@ fun PlayerScreen(
                     val onSeekBack: () -> Unit = remember { { seekBy(-10_000) } }
                     val onSeekForward: () -> Unit = remember { { seekBy(10_000) } }
                     val onSeekTo: (Long) -> Unit = remember { { seekTo(it) } }
-                    val onScrubbingChanged: (Boolean) -> Unit = remember { { scrubbing = it } }
+                    val onScrubbingChanged: (Boolean) -> Unit = remember { { controls.scrubbing = it } }
                     val onPrevEpisode: () -> Unit = remember { { prevEpisodeTarget?.let { startEpisode(it) } } }
                     val onNextEpisode: () -> Unit = remember { { nextEpisodeTarget?.let { startEpisode(it) } } }
 
                     val onOpenSection: (String) -> Unit = remember(hasTextTracks) {
                         { section ->
                             if (section != "sub" || hasTextTracks) {
-                                controlsVisible = true
-                                lastInteraction[0] = System.currentTimeMillis()
+                                controls.show()
+                                controls.interact()
                                 menuSection = section
                                 menuOpen = true
                             }
@@ -1720,12 +1698,7 @@ fun PlayerScreen(
                         prevEpisodeFocus = prevEpisodeFocus,
                         nextEpisodeFocus = nextEpisodeFocus,
                         actionFocuses = actionFocuses,
-                        onControlFocusChanged = { focused ->
-                            if (controlsFocused != focused) {
-                                controlsFocused = focused
-                                if (!focused) lastInteraction[0] = System.currentTimeMillis()
-                            }
-                        },
+                        onControlFocusChanged = controls::onFocusChanged,
                         skipSegments = skipSegments,
                         skipVisible = controlsSkip != null,
                         skipText = controlsSkip?.let { skipLabel(it.type) },
@@ -1738,7 +1711,7 @@ fun PlayerScreen(
                     )
                 }
                 val skipSeg = activeSkipSegment
-                if (skipOverlayVisible && skipSeg != null && !controlsVisible) {
+                if (skipOverlayVisible && skipSeg != null && !controls.visible) {
                     SkipIntroOverlay(
                         label = skipLabel(skipSeg.type),
                         onSkip = { skipSegment(skipSeg) },

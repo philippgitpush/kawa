@@ -82,6 +82,7 @@ internal fun SubtitleOverlay(exo: ExoPlayer, lines: List<SubtitleLine>, delaySec
     CaptionText(caption)
 }
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 internal fun PlayerSubtitleOverlay(exo: ExoPlayer, playerViewRef: Array<PlayerView?>) {
     var caption by remember(exo) { mutableStateOf("") }

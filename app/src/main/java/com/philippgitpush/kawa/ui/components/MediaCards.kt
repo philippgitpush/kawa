@@ -3,6 +3,7 @@ package com.philippgitpush.kawa.ui
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Build
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -60,6 +61,7 @@ import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
+import coil3.request.crossfade
 import coil3.size.Scale
 import com.philippgitpush.kawa.data.I18n
 import com.philippgitpush.kawa.data.MediaSummary
@@ -88,11 +90,23 @@ private fun CardImage(
     heightPx: Int,
     modifier: Modifier = Modifier,
     fitWithBackdrop: Boolean = false,
+    fallbackModel: Any? = null,
+    previewRevision: Long? = null,
 ) {
     val context = LocalContext.current
-    var bitmap by remember(model, fitWithBackdrop) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(model, widthPx, heightPx, fitWithBackdrop) {
-        val data = model ?: return@LaunchedEffect
+    var bitmap by remember(fitWithBackdrop) { mutableStateOf<ImageBitmap?>(null) }
+    var previous by remember(fitWithBackdrop) { mutableStateOf<ImageBitmap?>(null) }
+    val artworkAlpha = remember { Animatable(1f) }
+    LaunchedEffect(model, widthPx, heightPx, fitWithBackdrop, fallbackModel, previewRevision) {
+        val data = model ?: run {
+            previous = bitmap
+            bitmap = null
+            return@LaunchedEffect
+        }
+        // Playback replaces the JPEG in place, so the path alone can't identify a frame.
+        val modified = if (data is File && previewRevision != null) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { data.lastModified() }
+        } else null
         val request = ImageRequest.Builder(context)
             .data(data)
             .scale(Scale.FIT)
@@ -101,39 +115,88 @@ private fun CardImage(
             }
             .size(widthPx.coerceAtLeast(1), heightPx.coerceAtLeast(1))
             .build()
-        val result = runCatching { CardImageLoader.get(context).execute(request) }.getOrNull()
-        val loaded = (result?.image as? BitmapImage)?.bitmap
-        bitmap = loaded?.asImageBitmap()
+
+        suspend fun load(image: ImageRequest): ImageBitmap? = try {
+            val result = CardImageLoader.get(context).execute(image)
+            (result.image as? BitmapImage)?.bitmap?.asImageBitmap()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+
+        val primary = if (modified == null) request else request.newBuilder()
+            .memoryCacheKeyExtra("previewModified", modified.toString()).build()
+        val loaded = load(primary) ?: fallbackModel?.let { load(request.newBuilder().data(it).build()) }
+        if (loaded != null) {
+            previous = bitmap?.takeIf { it !== loaded }
+            artworkAlpha.snapTo(0f)
+            bitmap = loaded
+        } else if (bitmap != null) {
+            previous = bitmap
+            bitmap = null
+        }
     }
-    val image = bitmap
-    if (image != null) {
-        val imageLandscape = isLandscapeThumbnail(image.width, image.height)
-        val cardLandscape = widthPx > heightPx
-        val useBackdrop = fitWithBackdrop || imageLandscape != cardLandscape
-        if (useBackdrop) {
-            val nativeBlur = Build.VERSION.SDK_INT >= 31
-            val backdrop = if (nativeBlur) image else remember(image) {
-                val source = image.asAndroidBitmap().let { bmp ->
-                    bmp.copy(Bitmap.Config.ARGB_8888, false) ?: bmp
-                }
-                val width = (image.width * 10 / image.height).coerceAtLeast(1)
-                Bitmap.createScaledBitmap(source, width, 10, true).asImageBitmap()
+    LaunchedEffect(bitmap, fitWithBackdrop) {
+        if (bitmap == null) {
+            previous = null
+            artworkAlpha.snapTo(1f)
+            return@LaunchedEffect
+        }
+        artworkAlpha.snapTo(0f)
+        artworkAlpha.animateTo(1f, tween(durationMillis = 220))
+        previous = null
+    }
+    val old = previous?.takeIf { it !== bitmap }
+    val fading = artworkAlpha.value < 1f
+    Box(modifier) {
+        old?.let { image ->
+            CardArtwork(image, null, widthPx, heightPx, fitWithBackdrop, Modifier.fillMaxSize())
+        }
+        bitmap?.let { image ->
+            val imageModifier = if (fading) {
+                Modifier.fillMaxSize().graphicsLayer { alpha = artworkAlpha.value }
+            } else Modifier.fillMaxSize()
+            CardArtwork(image, contentDescription, widthPx, heightPx, fitWithBackdrop, imageModifier)
+        }
+    }
+}
+
+@Composable
+private fun CardArtwork(
+    image: ImageBitmap,
+    contentDescription: String?,
+    widthPx: Int,
+    heightPx: Int,
+    fitWithBackdrop: Boolean,
+    modifier: Modifier,
+) {
+    val imageLandscape = isLandscapeThumbnail(image.width, image.height)
+    val cardLandscape = widthPx > heightPx
+    val useBackdrop = fitWithBackdrop || imageLandscape != cardLandscape
+    if (useBackdrop) {
+        val nativeBlur = Build.VERSION.SDK_INT >= 31
+        val backdrop = if (nativeBlur) image else remember(image) {
+            val source = image.asAndroidBitmap().let { bmp ->
+                bmp.copy(Bitmap.Config.ARGB_8888, false) ?: bmp
             }
-            Image(
-                bitmap = backdrop,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                alpha = 0.65f,
-                modifier = if (nativeBlur) modifier.blur(16.dp) else modifier,
-            )
+            val width = (image.width * 10 / image.height).coerceAtLeast(1)
+            Bitmap.createScaledBitmap(source, width, 10, true).asImageBitmap()
         }
         Image(
-            bitmap = image,
-            contentDescription = contentDescription,
-            contentScale = if (useBackdrop) ContentScale.Fit else ContentScale.Crop,
-            modifier = modifier,
+            bitmap = backdrop,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alpha = 0.65f,
+            modifier = if (nativeBlur) modifier.blur(16.dp) else modifier,
         )
     }
+    Image(
+        bitmap = image,
+        contentDescription = contentDescription,
+        contentScale = if (useBackdrop) ContentScale.Fit else ContentScale.Crop,
+        modifier = modifier,
+    )
 }
 
 private const val CardCornerRadiusDp = 10f
@@ -166,7 +229,10 @@ fun CoverImage(
     Box(modifier.background(Palette.Card)) {
         if (model != null) {
             AsyncImage(
-                model = model,
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(model)
+                    .crossfade(220)
+                    .build(),
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -288,13 +354,16 @@ fun PosterCard(
             animationSpec = tween(durationMillis = 140),
             label = "posterFocusScale",
         )
+        val focusLayer = if (focused || scale.value != 1f) {
+            Modifier.graphicsLayer {
+                scaleX = scale.value
+                scaleY = scale.value
+            }
+        } else Modifier
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = scale.value
-                    scaleY = scale.value
-                },
+                .then(focusLayer),
         ) {
             Box(
                 modifier = Modifier
@@ -424,14 +493,17 @@ fun ContinueCard(
             animationSpec = tween(durationMillis = 140),
             label = "continueFocusScale",
         )
+        val focusLayer = if (focused || continueScale.value != 1f) {
+            Modifier.graphicsLayer {
+                val s = continueScale.value
+                scaleX = s
+                scaleY = s
+            }
+        } else Modifier
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    val s = continueScale.value
-                    scaleX = s
-                    scaleY = s
-                },
+                .then(focusLayer),
         ) {
             Box(
                 modifier = Modifier
@@ -444,6 +516,8 @@ fun ContinueCard(
                 if (model != null) {
                     CardImage(
                         model = model,
+                        fallbackModel = if (model is File) entry.banner ?: entry.poster else null,
+                        previewRevision = if (model is File) entry.updatedAt else null,
                         contentDescription = entry.title,
                         widthPx = widthPx,
                         heightPx = heightPx,

@@ -110,7 +110,7 @@ fun DetailScreen(
     val pageAnchorFocus = remember { FocusRequester() }
     val episodeListState = remember(cacheKey) { memory.episodeListState }
     val seasonListState = remember(cacheKey) { memory.seasonListState }
-    val listFocusMarginPx = with(LocalDensity.current) { 16.dp.roundToPx() }
+    val listFocusMarginPx = with(LocalDensity.current) { BrowseLayout.focusMargin.roundToPx() }
     val episodeController = remember(cacheKey, listFocusMarginPx) {
         RowFocusController(episodeListState, focusMarginPx = listFocusMarginPx)
     }
@@ -156,7 +156,7 @@ fun DetailScreen(
                 loading = false
                 if (!fromUi.trailerUrl.isNullOrBlank()) return@LaunchedEffect
             } else {
-                val cached = withContext(Dispatchers.IO) { ContentCache.loadDetails(item.sourceId, item.id) }
+                val cached = withContext(Dispatchers.IO) { ContentCache.loadDetails(source, item.id) }
                 if (cached != null) {
                     UiCache.details[cacheKey] = cached
                     details = cached
@@ -186,7 +186,7 @@ fun DetailScreen(
                     )
                 } else fresh
                 UiCache.details[cacheKey] = next
-                withContext(Dispatchers.IO) { ContentCache.saveDetails(item.sourceId, item.id, next) }
+                withContext(Dispatchers.IO) { ContentCache.saveDetails(source, item.id, next) }
                 details = next
             }
             .onFailure {
@@ -223,7 +223,7 @@ fun DetailScreen(
         if (merged != latest) {
             details = merged
             UiCache.details[cacheKey] = merged
-            withContext(Dispatchers.IO) { ContentCache.saveDetails(item.sourceId, item.id, merged) }
+            withContext(Dispatchers.IO) { ContentCache.saveDetails(source, item.id, merged) }
         }
     }
 
@@ -268,7 +268,7 @@ fun DetailScreen(
             episodesLoading = false
         } else {
             val persisted = if (episodesReload == 0) {
-                withContext(Dispatchers.IO) { ContentCache.loadEpisodes(item.sourceId, seasonId) }
+                withContext(Dispatchers.IO) { ContentCache.loadEpisodes(source, seasonId) }
             } else null
             if (persisted != null) {
                 UiCache.episodes[key] = persisted
@@ -279,7 +279,7 @@ fun DetailScreen(
                 runCatchingSafe { source.episodes(seasonId) }
                     .onSuccess {
                         UiCache.episodes[key] = it
-                        withContext(Dispatchers.IO) { ContentCache.saveEpisodes(item.sourceId, seasonId, it) }
+                        withContext(Dispatchers.IO) { ContentCache.saveEpisodes(source, seasonId, it) }
                         episodes = it
                         episodesSeasonId = seasonId
                     }
@@ -461,6 +461,7 @@ fun DetailScreen(
 
     val handheld = isHandheld()
     val portrait = isHandheldPortrait()
+    val browse = rememberBrowseLayout(portrait)
     val episodeKeyModifier = remember(episodeController, seasonController, scope, portrait) {
         Modifier.directionKeyHandlerWithRepeat { key, repeat ->
             val count = episodeController.itemCount
@@ -578,7 +579,7 @@ fun DetailScreen(
     suspend fun loadSeasonEpisodes(seasonId: String): List<EpisodeItem> {
         val key = item.sourceId + "|" + seasonId
         UiCache.cachedEpisodes(key)?.let { return it }
-        val persisted = withContext(Dispatchers.IO) { ContentCache.loadEpisodes(item.sourceId, seasonId) }
+        val persisted = withContext(Dispatchers.IO) { ContentCache.loadEpisodes(source, seasonId) }
         if (persisted != null && persisted.isNotEmpty()) {
             UiCache.episodes[key] = persisted
             return persisted
@@ -586,7 +587,7 @@ fun DetailScreen(
         val fetched = runCatchingSafe { source.episodes(seasonId) }.getOrNull().orEmpty()
         if (fetched.isNotEmpty()) {
             UiCache.episodes[key] = fetched
-            withContext(Dispatchers.IO) { ContentCache.saveEpisodes(item.sourceId, seasonId, fetched) }
+            withContext(Dispatchers.IO) { ContentCache.saveEpisodes(source, seasonId, fetched) }
         }
         return fetched
     }
@@ -897,7 +898,7 @@ fun DetailScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .then(if (handheld) Modifier.verticalScroll(rememberScrollState()) else Modifier)
-                            .padding(horizontal = if (portrait) 16.dp else 40.dp)
+                            .padding(horizontal = browse.gutter)
                             .padding(vertical = if (portrait) 16.dp else 0.dp),
                         verticalArrangement = if (portrait) Arrangement.Top else Arrangement.Center,
                     ) {
@@ -1007,19 +1008,19 @@ fun DetailScreen(
                     Column(
                         Modifier.fillMaxSize()
                             .then(if (handheld && !portrait) Modifier.statusBarsPadding() else Modifier)
-                            .padding(horizontal = if (portrait) 16.dp else 40.dp),
+                            .padding(horizontal = browse.gutter),
                     ) {
-                        Spacer(Modifier.height(if (portrait) 12.dp else 22.dp))
+                        Spacer(Modifier.height(browse.headingTop))
                         Text(
                             text = d.summary.title.ifBlank { item.title },
                             color = Palette.Text,
-                            style = MaterialTheme.typography.titleLarge,
+                            style = MaterialTheme.typography.browseHeading,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.fillMaxWidth()
                                 .then(if (handheld) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier),
                         )
-                        Spacer(Modifier.height(if (portrait) 12.dp else 16.dp))
+                        Spacer(Modifier.height(browse.headingGap))
                         val seasons: @Composable (Modifier) -> Unit = { railModifier ->
                             SeasonRail(
                                 seasons = d.seasons,

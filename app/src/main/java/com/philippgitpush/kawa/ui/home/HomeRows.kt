@@ -1,9 +1,7 @@
 package com.philippgitpush.kawa.ui
 
 import androidx.compose.foundation.basicMarquee
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -32,11 +30,6 @@ import com.philippgitpush.kawa.data.MediaSummary
 import com.philippgitpush.kawa.data.ProgressEntry
 import com.philippgitpush.kawa.data.t
 
-private val RowContentPadding = PaddingValues(horizontal = 40.dp, vertical = 4.dp)
-private val RowArrangement = Arrangement.spacedBy(16.dp)
-private val PortraitRowContentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
-private val PortraitRowArrangement = Arrangement.spacedBy(12.dp)
-
 private val ContinueItemKey: (Int, ProgressEntry) -> Any = { _, entry -> entry.key }
 private val ContinueItemContentType: (Int, ProgressEntry) -> Any? = { _, _ -> "continue" }
 private fun posterItemKey(item: MediaSummary): String = item.sourceId + "|" + item.id
@@ -63,11 +56,12 @@ internal fun ContinueRow(
     onNavigateVertical: (delta: Int) -> Unit,
     onItemFocus: (Int, String) -> Unit,
 ) {
+    val browse = rememberBrowseLayout(portrait)
     val memoryKey = remember(sourceId) { "$sourceId|continue" }
     val rowState = remember(memoryKey) {
         NavigationMemory.homeRowStates.getOrPut(memoryKey) { LazyListState() }
     }
-    val focusMarginPx = with(LocalDensity.current) { 16.dp.roundToPx() }
+    val focusMarginPx = with(LocalDensity.current) { BrowseLayout.focusMargin.roundToPx() }
     val controller = remember(memoryKey, controllers, focusMarginPx) {
         controllers.getOrPut("continue") {
             val storedKey = continueFocusKeys[memoryKey]
@@ -145,17 +139,17 @@ internal fun ContinueRow(
         Text(
             text = t("home.continue_watching"),
             color = Palette.Text,
-            style = MaterialTheme.typography.titleLarge,
+            style = MaterialTheme.typography.browseHeading,
             modifier = Modifier.padding(
-                horizontal = if (portrait) 16.dp else 40.dp,
-                vertical = if (portrait) 8.dp else 10.dp,
+                horizontal = browse.gutter,
+                vertical = browse.rowHeadingPadding,
             ),
         )
         LazyRow(
             state = rowState,
             modifier = keyModifier,
-            contentPadding = if (portrait) PortraitRowContentPadding else RowContentPadding,
-            horizontalArrangement = if (portrait) PortraitRowArrangement else RowArrangement,
+            contentPadding = browse.rowPadding,
+            horizontalArrangement = browse.rowArrangement,
         ) {
             itemsIndexed(
                 entries,
@@ -175,8 +169,8 @@ internal fun ContinueRow(
                 }
                 ContinueCard(
                     entry = entry,
-                    width = if (portrait) 240.dp else 288.dp,
-                    height = if (portrait) 135.dp else 162.dp,
+                    width = browse.continueWidth,
+                    height = browse.continueHeight,
                     onClick = itemClick,
                     onFocus = itemFocus,
                     onLongClick = itemLongClick,
@@ -200,18 +194,14 @@ internal fun FeedRow(
     rowKey: String = row.title,
 ) {
     val landscape = isLandscapeCover(sourceId)
-    val cardWidth = when {
-        landscape && portrait -> 200.dp
-        landscape -> 220.dp
-        portrait -> 128.dp
-        else -> 148.dp
-    }
+    val browse = rememberBrowseLayout(portrait)
+    val cardWidth = browse.coverWidth(landscape)
     val cardHeight = coverCardHeight(cardWidth, landscape)
     val memoryKey = remember(sourceId, rowKey) { "$sourceId|$rowKey" }
     val rowState = remember(memoryKey) {
         NavigationMemory.homeRowStates.getOrPut(memoryKey) { LazyListState() }
     }
-    val focusMarginPx = with(LocalDensity.current) { 16.dp.roundToPx() }
+    val focusMarginPx = with(LocalDensity.current) { BrowseLayout.focusMargin.roundToPx() }
     val controller = remember(memoryKey, controllers, focusMarginPx) {
         controllers.getOrPut(rowKey) {
             RowFocusController(
@@ -289,10 +279,10 @@ internal fun FeedRow(
         Text(
             text = row.title,
             color = Palette.Text,
-            style = MaterialTheme.typography.titleLarge,
+            style = MaterialTheme.typography.browseHeading,
             modifier = Modifier.padding(
-                horizontal = if (portrait) 16.dp else 40.dp,
-                vertical = if (portrait) 8.dp else 10.dp,
+                horizontal = browse.gutter,
+                vertical = browse.rowHeadingPadding,
             ),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -300,8 +290,8 @@ internal fun FeedRow(
         LazyRow(
             state = rowState,
             modifier = keyModifier,
-            contentPadding = if (portrait) PortraitRowContentPadding else RowContentPadding,
-            horizontalArrangement = if (portrait) PortraitRowArrangement else RowArrangement,
+            contentPadding = browse.rowPadding,
+            horizontalArrangement = browse.rowArrangement,
         ) {
             itemsIndexed(
                 row.items,

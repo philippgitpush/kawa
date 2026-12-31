@@ -110,8 +110,9 @@ object ErrorReports {
             val key = dedupeKey?.let { "$kind|$it" }
                 ?: (kind + "|" + (message ?: error?.javaClass?.name ?: "").take(140))
             if (!allow(key)) return
-            val content = buildContent(kind, message, error, extra)
-            runCatching { executor.execute { send(content, kind) } }
+            val event = ReportFields.kind(kind)
+            val content = buildContent(event, message, error, extra)
+            runCatching { executor.execute { send(content, event) } }
         }
     }
 
@@ -137,9 +138,9 @@ object ErrorReports {
                     send(
                         buildContent(
                             "crash",
-                            "${error.javaClass.name}: ${error.message}",
+                            null,
                             error,
-                            mapOf("thread" to thread.name),
+                            emptyMap(),
                         ),
                         "crash",
                     )
@@ -176,25 +177,14 @@ object ErrorReports {
             lines.add("Device: ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
         }
         runCatching {
-            val profile = Store.activeProfile().name.take(120)
-            if (profile.isNotBlank()) lines.add("Profile: `$profile`")
+            ReportFields.profile(Store.activeProfile().name)?.let { lines.add(it) }
         }
         runCatching {
             val dns = runCatching { DnsSettings.selected().id }.getOrDefault("system")
             val lang = runCatching { I18n.effectiveLanguage }.getOrDefault("?")
             lines.add("Settings: dns=`$dns` · lang=`$lang`")
         }
-        for ((key, value) in extra) {
-            if (value.isBlank()) continue
-            lines.add("$key: `${value.take(300)}`")
-        }
-        if (!message.isNullOrBlank()) lines.add("Message: ${message.take(400)}")
-        if (error != null) {
-            val stack = runCatching {
-                error.stackTraceToString().lineSequence().take(12).joinToString("\n")
-            }.getOrDefault("")
-            if (stack.isNotBlank()) lines.add("```\n${stack.take(1000)}\n```")
-        }
+        lines.addAll(ReportFields.details(message, error, extra))
         return lines.joinToString("\n").take(MAX_CONTENT_CHARS)
     }
 
@@ -219,6 +209,7 @@ object ErrorReports {
     private fun webhookUrl(): String = cachedWebhookUrl
 
     private fun send(content: String, kind: String) {
+        if (!enabled.value) return
         runCatching {
             val payload = JSONObject()
                 .put("content", content)
@@ -237,6 +228,36 @@ object ErrorReports {
             }
         }.onFailure { error ->
             Log.i("KawaReports", "report failed kind=$kind: ${error.javaClass.simpleName}")
+        }
+    }
+}
+
+// Only structured fields cross the reporting boundary. Exception messages and causes
+// can contain the same private input as the original request.
+internal object ReportFields {
+    private val events = setOf(
+        "crash", "open_player", "home", "webview_proxy", "webview_crash", "webview_error",
+        "webview_http", "search", "genre", "search_more", "details", "episodes", "servers",
+        "playback", "playback_not_ready", "resolve", "network",
+    )
+    private val http = Regex("""^HTTP [1-5][0-9]{2}\b""")
+    private val unsafeFormatting = Regex("""[`\p{C}\p{Zl}\p{Zp}]""")
+
+    fun kind(value: String) = value.takeIf { it in events } ?: "other"
+
+    fun profile(name: String): String? = unsafeFormatting.replace(name.take(120), " ")
+        .takeIf { it.isNotBlank() }?.let { "Profile: `$it`" }
+
+    fun details(message: String?, error: Throwable?, extra: Map<String, String>): List<String> = buildList {
+        http.find(message.orEmpty())?.let { add(it.value) }
+        if (message == "didCrash=true" || message == "didCrash=false") add(message)
+        extra["mainFrame"]?.toBooleanStrictOrNull()?.let { add("mainFrame: $it") }
+        extra["page"]?.toIntOrNull()?.let { add("page: $it") }
+        if (error != null) {
+            val stack = error.stackTrace.take(11).joinToString("\n") {
+                "${it.className}.${it.methodName}:${it.lineNumber}"
+            }
+            add("```\n${error.javaClass.name}\n${stack.take(1000)}\n```")
         }
     }
 }

@@ -46,7 +46,7 @@ object Store {
     private const val FRAMES_CLEANUP_INTERVAL_MS = 24L * 60 * 60 * 1000
 
     private lateinit var appContext: Context
-    private lateinit var framesDir: File
+    private lateinit var frames: FrameStorage
     private lateinit var prefs: SharedPreferences
     private lateinit var helper: KawaDb
     private val io = Executors.newSingleThreadExecutor { r ->
@@ -89,7 +89,7 @@ object Store {
         synchronized(this) {
             if (initialized) return
             appContext = context.applicationContext
-            framesDir = File(appContext.filesDir, "frames")
+            frames = FrameStorage(appContext.filesDir)
             prefs = appContext.getSharedPreferences("kawa", Context.MODE_PRIVATE)
             helper = KawaDb(appContext, ::reportMigration)
             runCatching { helper.setWriteAheadLoggingEnabled(true) }
@@ -171,7 +171,7 @@ object Store {
                 appContext.getSharedPreferences("kawa_perf_overlay", Context.MODE_PRIVATE)
                     .edit().clear().commit()
             }
-            runCatching { File(appContext.filesDir, "frames").deleteRecursively() }
+            runCatching { frames.clear() }
             // Both owners retain open journals, even if eviction fails.
             runCatching { Net.clearCache() }
             runCatching { KawaApp.clearImageCaches() }
@@ -273,7 +273,7 @@ object Store {
         get() {
             val stored = storedProfileId()
             val snapshot = profilesSnapshot
-            return snapshot.firstOrNull { it.id == stored }?.id ?: snapshot.firstOrNull()?.id ?: 1L
+            return ProfileStorage.resolve(snapshot, stored)?.id ?: 1L
         }
 
     fun profiles(): List<Profile> = profilesSnapshot
@@ -288,51 +288,15 @@ object Store {
 
     private fun ensureProfilesLocked() {
         profiles.clear()
-        runCatching {
-            helper.readableDatabase.query(
-                TABLE_PROFILES,
-                arrayOf("id", "name", "color", "avatar_seed"),
-                null, null, null, null, "id ASC",
-            ).use { c ->
-                while (c.moveToNext()) {
-                    profiles.add(
-                        Profile(
-                            id = c.getLong(0),
-                            name = c.getString(1),
-                            color = c.getInt(2),
-                            avatarSeed = if (c.isNull(3)) "" else c.getString(3).orEmpty(),
-                        )
-                    )
+        for (row in ProfileStorage.load(helper.writableDatabase)) {
+            val profile = if (MascotKeys.isMascot(row.avatarSeed)) row else {
+                val updated = row.copy(avatarSeed = randomSeed())
+                io.execute {
+                    runCatching { ProfileStorage.update(helper.writableDatabase, updated, avatarOnly = true) }
                 }
+                updated
             }
-        }
-        if (profiles.isEmpty()) {
-            val now = System.currentTimeMillis()
-            val seed = randomSeed()
-            val cv = ContentValues().apply {
-                put("name", t("store.profile_1"))
-                put("color", 0)
-                put("avatar_seed", seed)
-                put("created_at", now)
-                put("updated_at", now)
-            }
-            val id = runCatching { helper.writableDatabase.insert(TABLE_PROFILES, null, cv) }.getOrDefault(1L)
-            profiles.add(Profile(if (id > 0) id else 1L, t("store.profile_1"), 0, seed))
-        } else {
-            // Backfill or migrate avatars to the bundled mascot characters.
-            for (i in profiles.indices) {
-                if (!MascotKeys.isMascot(profiles[i].avatarSeed)) {
-                    val seed = randomSeed()
-                    val updated = profiles[i].copy(avatarSeed = seed)
-                    profiles[i] = updated
-                    io.execute {
-                        runCatching {
-                            val cv = ContentValues().apply { put("avatar_seed", seed) }
-                            helper.writableDatabase.update(TABLE_PROFILES, cv, "id = ?", arrayOf(updated.id.toString()))
-                        }
-                    }
-                }
-            }
+            profiles.add(profile)
         }
         profilesSnapshot = profiles.toList()
     }
@@ -346,18 +310,7 @@ object Store {
     }
 
     fun addProfile(name: String, color: Int, avatarSeed: String = randomSeed()): Profile = synchronized(this) {
-        val clean = name.trim().ifBlank { t("profile.default_named", profiles.size + 1) }.take(24)
-        val seed = avatarSeed.trim().ifBlank { randomSeed() }
-        val now = System.currentTimeMillis()
-        val cv = ContentValues().apply {
-            put("name", clean)
-            put("color", color)
-            put("avatar_seed", seed)
-            put("created_at", now)
-            put("updated_at", now)
-        }
-        val id = helper.writableDatabase.insert(TABLE_PROFILES, null, cv)
-        val profile = Profile(if (id > 0) id else (profiles.maxOfOrNull { it.id } ?: 0L) + 1, clean, color, seed)
+        val profile = ProfileStorage.create(helper.writableDatabase, name, color, avatarSeed, profiles.size + 1)
         profiles.add(profile)
         profilesSnapshot = profiles.toList()
         if (!entriesByProfile.containsKey(profile.id)) {
@@ -373,23 +326,11 @@ object Store {
         synchronized(this) {
             val index = profiles.indexOfFirst { it.id == id }
             if (index < 0) return null
-            val existing = profiles[index]
-            val clean = name.trim().ifBlank { existing.name }.take(24)
-            val seed = avatarSeed?.trim()?.ifBlank { null } ?: existing.avatarSeed.ifBlank { randomSeed() }
-            val newColor = color ?: existing.color
-            val updated = existing.copy(name = clean, color = newColor, avatarSeed = seed)
+            val updated = ProfileStorage.edited(profiles[index], name, avatarSeed, color)
             profiles[index] = updated
             profilesSnapshot = profiles.toList()
             io.execute {
-                runCatching {
-                    val cv = ContentValues().apply {
-                        put("name", clean)
-                        put("color", newColor)
-                        put("avatar_seed", seed)
-                        put("updated_at", System.currentTimeMillis())
-                    }
-                    helper.writableDatabase.update(TABLE_PROFILES, cv, "id = ?", arrayOf(id.toString()))
-                }
+                runCatching { ProfileStorage.update(helper.writableDatabase, updated) }
             }
             updated
         }
@@ -405,13 +346,9 @@ object Store {
             prefs.edit().putLong("active_profile", profiles.first().id).apply()
         }
         io.execute {
-            runCatching { helper.writableDatabase.delete(TABLE_PROFILES, "id = ?", arrayOf(id.toString())) }
-            runCatching { helper.writableDatabase.delete(TABLE_PROGRESS, "profile_id = ?", arrayOf(id.toString())) }
-            runCatching { helper.writableDatabase.delete(TABLE_FAVORITES, "profile_id = ?", arrayOf(id.toString())) }
             runCatching {
-                framesDir.listFiles()?.forEach { f ->
-                    if (f.name.startsWith("${id}_")) f.delete()
-                }
+                ProfileStorage.delete(helper.writableDatabase, id)
+                frames.deleteProfile(id)
             }
         }
         if (loadedProfileId == id) selectProfileLocked(currentProfileIdLocked())
@@ -422,7 +359,7 @@ object Store {
 
     private fun currentProfileIdLocked(): Long {
         val stored = storedProfileId()
-        return profiles.firstOrNull { it.id == stored }?.id ?: profiles.first().id
+        return checkNotNull(ProfileStorage.resolve(profiles, stored)).id
     }
 
     private fun readProgressEntry(c: Cursor, o: Int): ProgressEntry {
@@ -892,7 +829,7 @@ object Store {
     }
 
     fun frameFile(profileId: Long, key: String): File =
-        File(framesDir, "${profileId}_${key.hashCode()}.jpg")
+        frames.file(profileId, key)
 
     fun loadEpisodeArt(key: String): Map<Int, String>? = cache.loadEpisodeArt(key)
 
@@ -907,9 +844,8 @@ object Store {
     }
 
     private fun cleanupUnusedFramesSync() {
-        if (!framesDir.isDirectory) return
-        val referenced = HashSet<String>()
-        runCatching {
+        frames.cleanup {
+            val referenced = HashSet<String>()
             helper.readableDatabase.query(
                 TABLE_PROGRESS,
                 arrayOf("thumbnail_path"),
@@ -921,12 +857,7 @@ object Store {
                     referenced.add(File(path).absolutePath)
                 }
             }
-        }
-        val files = framesDir.listFiles() ?: return
-        for (file in files) {
-            if (!file.isFile) continue
-            val unused = file.name.endsWith(".tmp") || file.absolutePath !in referenced
-            if (unused) runCatching { file.delete() }
+            referenced
         }
     }
 

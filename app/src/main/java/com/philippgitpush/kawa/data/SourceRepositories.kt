@@ -380,10 +380,10 @@ object SourceRepositories {
             .getOrElse { return Result.failure(it) }
         val fetchedAt = System.currentTimeMillis()
         val record = parseRepositoryManifest(resolved.json, resolved.url).copy(fetchedAt = fetchedAt)
-        if (record.sources.isEmpty() && record.error != null) {
-            return Result.failure(IllegalStateException(record.error))
-        }
         synchronized(lock) {
+            if (!record.canInstallOver(repos.firstOrNull { it.url == resolved.url })) {
+                return Result.failure(IllegalStateException(record.error ?: t("repo.invalid_definition")))
+            }
             writeCacheFile(resolved.url, resolved.json)
             val urls = externalUrls().toMutableList()
             if (!urls.contains(resolved.url)) urls.add(resolved.url)
@@ -415,11 +415,11 @@ object SourceRepositories {
         }
         val fetchedAt = System.currentTimeMillis()
         val record = parseRepositoryManifest(json, normalized).copy(fetchedAt = fetchedAt)
-        if (record.sources.isEmpty() && record.error != null) {
-            return Result.failure(IllegalStateException(record.error))
-        }
         synchronized(lock) {
             val idx = repos.indexOfFirst { it.url == normalized }
+            if (!record.canInstallOver(repos.getOrNull(idx))) {
+                return Result.failure(IllegalStateException(record.error ?: t("repo.invalid_definition")))
+            }
             if (idx >= 0) {
                 repos[idx] = record
             } else {
@@ -497,12 +497,13 @@ object SourceRepositories {
     private suspend fun checkRepositoryUpdate(url: String, currentVersion: String?): Boolean {
         val json = fetchRepoJson(url)
         val candidate = parseRepositoryManifest(json, url)
-        if (candidate.sources.isEmpty() && candidate.error != null) return false
+
         if (!isVersionNewer(currentVersion, candidate.version)) return false
         val checkedAt = System.currentTimeMillis()
         synchronized(lock) {
             val idx = repos.indexOfFirst { it.url == url }
             if (idx < 0 || repos[idx].version != currentVersion) return false
+            if (!candidate.canInstallOver(repos[idx])) return false
             writeCacheFile(url, json)
             val fetched = readFetchedTimes()
             fetched[url] = checkedAt

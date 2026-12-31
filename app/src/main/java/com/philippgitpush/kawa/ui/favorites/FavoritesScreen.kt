@@ -80,12 +80,13 @@ fun FavoritesScreen(
     }
     val scope = rememberCoroutineScope()
     val portrait = usePortraitScreenLayout()
+    val browse = rememberBrowseLayout(portrait)
     val navFocus = LocalFocusActiveNavTab.current
     val contentReturn = LocalContentFocusReturn.current
     val emptyAnchorFocus = remember { FocusRequester() }
     var actionItem by remember { mutableStateOf<MediaSummary?>(null) }
     var actionItemEntry by remember { mutableStateOf<ProgressEntry?>(null) }
-    val gridFocusMarginPx = with(LocalDensity.current) { 16.dp.roundToPx() }
+    val gridFocusMarginPx = with(LocalDensity.current) { BrowseLayout.focusMargin.roundToPx() }
     controller.focusMarginPx = gridFocusMarginPx
     controller.itemCount = favorites.size
     rememberTouchScrollFocus(controller.state) { index ->
@@ -143,15 +144,15 @@ fun FavoritesScreen(
     }
 
     KawaBackground {
-        Column(Modifier.fillMaxSize().padding(horizontal = if (portrait) 16.dp else 40.dp)) {
-            Spacer(Modifier.height(if (portrait) 12.dp else 22.dp))
+        Column(Modifier.fillMaxSize().padding(horizontal = browse.gutter)) {
+            Spacer(Modifier.height(browse.headingTop))
             Text(
                 text = t("nav.favorites"),
                 color = Palette.Text,
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.browseHeading,
                 maxLines = 1,
             )
-            Spacer(Modifier.height(if (portrait) 12.dp else 16.dp))
+            Spacer(Modifier.height(browse.headingGap))
             if (favorites.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -210,11 +211,20 @@ fun FavoritesScreen(
                 }
             } else {
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                    val spacing = if (portrait) 12.dp else 16.dp
+                    val spacing = browse.cardGap
                     val columns = if (portrait) {
-                        responsiveGridColumns(maxWidth, spacing, minColumns = 2)
+                        responsiveGridColumns(
+                            maxWidth,
+                            spacing,
+                            minCardWidth = browse.gridMinCardWidth(false),
+                            minColumns = 2,
+                        )
                     } else {
-                        responsiveGridColumns(maxWidth, spacing)
+                        responsiveGridColumns(
+                            maxWidth,
+                            spacing,
+                            minCardWidth = browse.gridMinCardWidth(false),
+                        )
                     }
                     controller.columns = columns
                     val itemKeyModifier = remember(controller, scope, navFocus, columns) {
@@ -237,8 +247,8 @@ fun FavoritesScreen(
                     }
                     val cardWidth = (maxWidth - spacing * (columns - 1)) / columns
                     val cardHeight = cardWidth * 1.5f
-                    val hPad = cardWidth * 0.025f + 2.dp
-                    val vPad = cardHeight * 0.025f + 2.dp
+                    val hPad = BrowseLayout.focusInset(cardWidth)
+                    val vPad = BrowseLayout.focusInset(cardHeight)
                     CompositionLocalProvider(LocalManagedFocusScroll provides true) {
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(columns),
@@ -257,12 +267,12 @@ fun FavoritesScreen(
                                 }
                                 .then(rememberSoftEdgeFade(controller.state, top = 12.dp, bottom = 32.dp)),
                             horizontalArrangement = Arrangement.spacedBy(spacing),
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(BrowseLayout.gridRowGap),
                             contentPadding = PaddingValues(
                                 start = hPad,
                                 end = hPad,
                                 top = vPad,
-                                bottom = vPad + 24.dp + dockPadding,
+                                bottom = vPad + BrowseLayout.gridBottom + dockPadding,
                             ),
                         ) {
                             itemsIndexed(
