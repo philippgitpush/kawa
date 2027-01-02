@@ -215,6 +215,181 @@ private fun buildFilemoonAutoJs(): String = """
     })();
 """.trimIndent()
 
+/**
+ * Activates deferred media elements before they enter the viewport, including elements
+ * added after the initial page load.
+ */
+private fun buildLazyMediaJs(): String = """
+    (function(){
+      if (window.__kawaLazyMedia) return;
+      window.__kawaLazyMedia = true;
+      var ATTRS = ['data-src', 'data-lazy', 'data-lazy-src', 'data-original', 'data-url', 'data-iframe', 'data-embed', 'data-player', 'data-video', 'data-file', 'data-href'];
+      function tagOf(el) { return (el && el.tagName || '').toLowerCase(); }
+      function isMediaish(el) {
+        if (!el || el.nodeType !== 1) return false;
+        var tag = tagOf(el);
+        if (tag === 'iframe' || tag === 'video' || tag === 'source' || tag === 'embed' || tag === 'object') return true;
+        var name = ((el.className || '') + ' ' + (el.id || '')).toLowerCase();
+        return /(player|video|embed|watch|media)/.test(name);
+      }
+      function lazyUrl(el) {
+        for (var i = 0; i < ATTRS.length; i++) {
+          var v = el.getAttribute ? el.getAttribute(ATTRS[i]) : '';
+          if (v && /^(https?:)?\/\//i.test(v.trim())) return v.trim();
+        }
+        return '';
+      }
+      function forceLoad(el) {
+        try {
+          var tag = tagOf(el);
+          if (tag === 'iframe' || tag === 'video' || tag === 'source') {
+            if (el.hasAttribute('loading')) el.setAttribute('loading', 'eager');
+          }
+          if (tag === 'iframe') {
+            var cur = (el.getAttribute('src') || '').trim();
+            var url = lazyUrl(el);
+            if ((!cur || cur === 'about:blank') && url) el.setAttribute('src', url);
+          } else if (tag === 'video') {
+            var s = (el.getAttribute('src') || '').trim();
+            if (!s && !el.querySelector('source[src]')) {
+              var vurl = lazyUrl(el);
+              if (vurl) {
+                el.setAttribute('src', vurl);
+                el.setAttribute('preload', 'auto');
+                try { el.load(); } catch (e) {}
+              }
+            }
+          } else if (tag === 'source') {
+            if (!(el.getAttribute('src') || '').trim()) {
+              var surl = lazyUrl(el);
+              if (surl) el.setAttribute('src', surl);
+            }
+          } else if (tag === 'embed') {
+            if (!(el.getAttribute('src') || '').trim()) {
+              var eurl = lazyUrl(el);
+              if (eurl) el.setAttribute('src', eurl);
+            }
+          } else if (tag === 'object') {
+            if (!(el.getAttribute('data') || '').trim()) {
+              var ourl = lazyUrl(el);
+              if (ourl) el.setAttribute('data', ourl);
+            }
+          }
+        } catch (e) {}
+      }
+      var SEL = 'iframe,video,source,embed,object,[data-src],[data-lazy],[data-lazy-src],[data-original],[data-url],[data-embed],[class*="lazy"],[class*="player"],[id*="player"]';
+      function scan(root) {
+        try {
+          if (!root || root.nodeType !== 1) return;
+          if (isMediaish(root)) forceLoad(root);
+          if (!root.querySelectorAll) return;
+          var list = root.querySelectorAll(SEL);
+          for (var i = 0; i < list.length && i < 250; i++) {
+            if (isMediaish(list[i]) || lazyUrl(list[i])) forceLoad(list[i]);
+          }
+        } catch (e) {}
+      }
+      window.__kawaLazyKick = function() { scan(document.documentElement); };
+      // Some loaders wait for an intersection event even when native lazy loading is disabled.
+      try {
+        var NativeIO = window.IntersectionObserver;
+        if (NativeIO) {
+          var KawaIO = function(cb, opts) {
+            var self = this;
+            this._cb = cb;
+            this._targets = [];
+            this.root = (opts && opts.root) || null;
+            this.rootMargin = (opts && opts.rootMargin) || '0px';
+            this.thresholds = (opts && opts.thresholds) || [0];
+            this._io = new NativeIO(function(entries) { try { cb(entries, self); } catch (e) {} }, opts);
+          };
+          KawaIO.prototype.observe = function(el) {
+            try { this._io.observe(el); } catch (e) {}
+            if (!el) return;
+            this._targets.push(el);
+            scan(el);
+            if (!isMediaish(el) && !lazyUrl(el)) return;
+            var self = this;
+            var fire = function() {
+              try {
+                var r = el.getBoundingClientRect ? el.getBoundingClientRect() : { top: 0, left: 0, width: 320, height: 180, bottom: 180, right: 320, x: 0, y: 0 };
+                self._cb([{ target: el, isIntersecting: true, intersectionRatio: 1, boundingClientRect: r, intersectionRect: r, rootBounds: null, time: (window.performance && performance.now) ? performance.now() : 0 }], self);
+              } catch (e) {}
+            };
+            setTimeout(fire, 0);
+            setTimeout(fire, 500);
+          };
+          KawaIO.prototype.unobserve = function(el) { try { this._io.unobserve(el); } catch (e) {} };
+          KawaIO.prototype.disconnect = function() { try { this._io.disconnect(); } catch (e) {} };
+          KawaIO.prototype.takeRecords = function() { try { return this._io.takeRecords(); } catch (e) { return []; } };
+          window.IntersectionObserver = KawaIO;
+        }
+      } catch (e) {}
+      function watch() {
+        scan(document.documentElement);
+        try {
+          var mo = new MutationObserver(function(muts) {
+            for (var i = 0; i < muts.length && i < 40; i++) {
+              var m = muts[i];
+              if (m.type === 'attributes') scan(m.target);
+              else for (var j = 0; j < m.addedNodes.length; j++) scan(m.addedNodes[j]);
+            }
+          });
+          mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-src', 'data-lazy', 'data-lazy-src', 'data-original', 'data-url', 'data-embed', 'src'] });
+        } catch (e) {}
+      }
+      if (document.documentElement) watch();
+      else document.addEventListener('DOMContentLoaded', watch);
+      setTimeout(function() { scan(document.documentElement); }, 700);
+      setTimeout(function() { scan(document.documentElement); }, 1800);
+    })();
+""".trimIndent()
+
+/**
+ * Prefers the configured selector over generic media containers and reports which matched.
+ */
+private fun buildScrollKickJs(selector: String?): String {
+    val quoted = selector?.let { org.json.JSONObject.quote(it) } ?: "null"
+    return """
+        (function(){
+          try {
+            try { if (window.__kawaLazyKick) window.__kawaLazyKick(); } catch (e) {}
+            function visible(el) {
+              try {
+                var r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+              } catch (e) { return false; }
+            }
+            var sel = $quoted;
+            if (sel) {
+              try {
+                var direct = document.querySelector(sel);
+                if (direct) {
+                  direct.scrollIntoView({ block: 'center', inline: 'center' });
+                  window.dispatchEvent(new Event('scroll'));
+                  document.dispatchEvent(new Event('scroll'));
+                  return 'selector';
+                }
+              } catch (e) {}
+            }
+            var list = document.querySelectorAll('iframe[data-src], iframe[data-lazy], iframe[data-lazy-src], iframe[data-original], iframe[loading="lazy"], iframe.lazy, iframe[src*="embed"], iframe[src*="player"], video, [id*="player"], [class*="player"], [id*="video"], [class*="video"]');
+            var pick = null;
+            for (var i = 0; i < list.length && i < 200; i++) {
+              if (visible(list[i])) { pick = list[i]; break; }
+            }
+            if (!pick && list.length) pick = list[0];
+            if (!pick) return sel ? 'selector-missing' : 'missing';
+            try {
+              pick.scrollIntoView({ block: 'center', inline: 'center' });
+              window.dispatchEvent(new Event('scroll'));
+              document.dispatchEvent(new Event('scroll'));
+            } catch (e) {}
+            return 'fallback';
+          } catch (e) { return 'error'; }
+        })()
+    """.trimIndent()
+}
+
 internal fun FrameLayout.releaseBrowser(wv: WebView, control: WebCaptchaControl) {
     // Invalidate callbacks before removal. A dead renderer cannot navigate to about:blank.
     if (control.webView === wv) control.detach()
@@ -235,6 +410,9 @@ internal fun configureCaptchaWebView(
     wv.setBackgroundColor(android.graphics.Color.BLACK)
     wv.isFocusable = false
     wv.isFocusableInTouchMode = false
+    val targetHost = runCatching { URI(session.targetUrl).host?.lowercase() }.getOrNull().orEmpty()
+    // Match the layout selected by ConfigurableSource for the same page.
+    val sessionUa = if (!session.scrollToSelector.isNullOrBlank()) Net.DESKTOP_UA else Net.MOBILE_UA
     wv.settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = true
@@ -250,7 +428,7 @@ internal fun configureCaptchaWebView(
         displayZoomControls = false
         setSupportMultipleWindows(false)
         javaScriptCanOpenWindowsAutomatically = false
-        userAgentString = Net.MOBILE_UA
+        userAgentString = sessionUa
         @Suppress("DEPRECATION")
         allowFileAccess = false
         @Suppress("DEPRECATION")
@@ -266,7 +444,6 @@ internal fun configureCaptchaWebView(
     }
     runCatching { CookieManager.getInstance().setAcceptCookie(true) }
     runCatching { CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true) }
-    val targetHost = runCatching { URI(session.targetUrl).host?.lowercase() }.getOrNull().orEmpty()
     fun hostAllowed(host: String): Boolean {
         if (host.isBlank() || isLocalHost(host)) return false
         if (LocalWebServer.isAdHost(host)) return false
@@ -278,6 +455,7 @@ internal fun configureCaptchaWebView(
     val adBlockJs = buildAdBlockJs(targetHost)
     val fingerprintJs = buildFingerprintJs()
     val filemoonAutoJs = buildFilemoonAutoJs()
+    val lazyMediaJs = buildLazyMediaJs()
     val currentPageUrl = java.util.concurrent.atomic.AtomicReference<String?>(null)
 
     // WebView resolves hosts with the device resolver, which ignores Kawa's DNS preset.
@@ -312,7 +490,7 @@ internal fun configureCaptchaWebView(
                 if (name.equals("user-agent", true)) hasUserAgent = true
                 builder.header(name, value)
             }
-            if (!hasUserAgent) builder.header("User-Agent", Net.MOBILE_UA)
+            if (!hasUserAgent) builder.header("User-Agent", sessionUa)
             val cookies = LinkedHashMap<String, String>()
             fun absorb(header: String?, overwrite: Boolean) {
                 header?.split(';')?.forEach { part ->
@@ -428,6 +606,37 @@ internal fun configureCaptchaWebView(
             Log.i("KawaCaptcha", "ignored window.close()")
         }
     }
+
+    val scrollKickJs = buildScrollKickJs(session.scrollToSelector)
+
+    fun runScrollKick(attempt: Int) {
+        if (control.webView !== wv) return
+        if (WebBridge.resolve(session.targetUrl) != null) return
+        if (session.state.value !is CaptchaState.Pending) return
+        runCatching {
+            wv.evaluateJavascript(scrollKickJs) { raw ->
+                if (control.webView !== wv) return@evaluateJavascript
+                val mode = runCatching {
+                    org.json.JSONTokener(raw).nextValue() as? String
+                }.getOrNull() ?: raw
+                Log.i("KawaCaptcha", "scroll kick #$attempt -> $mode")
+                if (WebBridge.resolve(session.targetUrl) != null) return@evaluateJavascript
+                if (session.state.value !is CaptchaState.Pending) return@evaluateJavascript
+                val next = attempt + 1
+                if (next > MAX_SCROLL_KICKS) {
+                    Log.i("KawaCaptcha", "scroll kicks exhausted without media ($mode)")
+                    return@evaluateJavascript
+                }
+                val delayMs = when (next) {
+                    1 -> 400L
+                    2 -> 800L
+                    3 -> 1200L
+                    else -> 1800L
+                }
+                wv.postDelayed({ runScrollKick(next) }, delayMs)
+            }
+        }
+    }
     wv.webViewClient = object : WebViewClient() {
         override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
             val didCrash = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) detail.didCrash() else false
@@ -457,15 +666,18 @@ internal fun configureCaptchaWebView(
                 )
             }
             onPageState(false)
+            scrollKickActive = false
             if (view != null) {
                 syncWebViewCookies(view, session, control)
-                val injected = if (filemoonSession) adBlockJs + "\n" + fingerprintJs + "\n" + filemoonAutoJs
-                else adBlockJs + "\n" + fingerprintJs
+                val injected = buildString {
+                    append(adBlockJs).append('\n').append(fingerprintJs).append('\n').append(lazyMediaJs)
+                    if (filemoonSession) append('\n').append(filemoonAutoJs)
+                }
                 runCatching { view.evaluateJavascript(injected, null) }
             }
         }
 
-        private var pendingScroll = session.scrollToSelector
+        private var scrollKickActive = false
 
         override fun onPageFinished(view: WebView?, url: String?) {
             if (control.webView !== wv) return
@@ -475,18 +687,14 @@ internal fun configureCaptchaWebView(
             onPageState(true)
             if (view != null) {
                 syncWebViewCookies(view, session, control)
-                val injected = if (filemoonSession) adBlockJs + "\n" + fingerprintJs + "\n" + filemoonAutoJs
-                else adBlockJs + "\n" + fingerprintJs
+                val injected = buildString {
+                    append(adBlockJs).append('\n').append(fingerprintJs).append('\n').append(lazyMediaJs)
+                    if (filemoonSession) append('\n').append(filemoonAutoJs)
+                }
                 runCatching { view.evaluateJavascript(injected, null) }
-                pendingScroll?.let { selector ->
-                    pendingScroll = null
-                    if (url == session.targetUrl && !session.autoFailed.value && session.state.value is CaptchaState.Pending) {
-                        val quoted = org.json.JSONObject.quote(selector)
-                        view.evaluateJavascript(
-                            "(function(){try{var el=document.querySelector($quoted);if(el)el.scrollIntoView({block:'center',inline:'center'});}catch(e){}})()",
-                            null,
-                        )
-                    }
+                if (session.scrollToSelector != null && !scrollKickActive) {
+                    scrollKickActive = true
+                    runScrollKick(1)
                 }
                 view.evaluateJavascript(
                     "(function(){try{var t=(document.title||'').toLowerCase();if(t.indexOf('ddos-guard')>=0)return '1';var h=document.documentElement?document.documentElement.innerHTML:'';return (h.indexOf('ddos-guard/js-challenge')>=0||h.indexOf('check.ddos-guard.net')>=0)?'1':'0'}catch(e){return '0'}})()"
@@ -626,7 +834,7 @@ internal fun configureCaptchaWebView(
                             session.targetUrl,
                             ResolvedStream(
                                 url = mediaUrl,
-                                headers = mapOf("Referer" to referer, "User-Agent" to Net.UA),
+                                headers = mapOf("Referer" to referer, "User-Agent" to sessionUa),
                                 isHls = path.contains(".m3u8"),
                                 subtitles = emptyList(),
                             ),
@@ -676,7 +884,10 @@ private fun publishWebStreamUrl(wv: WebView, session: CaptchaSession, src: Strin
         session.targetUrl,
         ResolvedStream(
             url = src,
-            headers = mapOf("Referer" to pageUrl, "User-Agent" to Net.UA),
+            headers = mapOf(
+                "Referer" to pageUrl,
+                "User-Agent" to if (!session.scrollToSelector.isNullOrBlank()) Net.DESKTOP_UA else Net.MOBILE_UA,
+            ),
             isHls = src.contains(".m3u8") || src.contains("/hls", ignoreCase = true),
             subtitles = emptyList(),
         ),
@@ -771,4 +982,5 @@ internal fun syncWebViewCookies(wv: WebView, session: CaptchaSession, control: W
 
 private const val CAPTCHA_AUTO_FALLBACK_PAGE_MS = 2_800L
 private const val CAPTCHA_AUTO_FALLBACK_GATE_MS = 12_000L
+private const val MAX_SCROLL_KICKS = 7
 private const val MAX_PROXIED_BODY_BYTES = 8L * 1024 * 1024

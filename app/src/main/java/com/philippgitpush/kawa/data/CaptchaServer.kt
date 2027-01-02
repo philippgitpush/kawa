@@ -795,9 +795,10 @@ object LocalWebServer {
         } else null
         val builder = try {
             // Match the app's later retry request exactly: clearance cookies are UA-bound.
+            val sessionUa = if (!session.scrollToSelector.isNullOrBlank()) Net.DESKTOP_UA else Net.UA
             okhttp3.Request.Builder()
                 .url(upstreamUrl)
-                .header("User-Agent", Net.UA)
+                .header("User-Agent", sessionUa)
         } catch (e: Exception) {
             return respond(out, 400, "text/plain; charset=utf-8", "bad url: ${e.message}")
         }

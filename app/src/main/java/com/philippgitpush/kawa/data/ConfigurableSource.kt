@@ -197,6 +197,18 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         else -> Net.client
     }
 
+    /** The configured selector may not exist in the mobile layout. */
+    private val usesDesktopLayout: Boolean
+        get() = (def.resolve as? HosterResolveConfig)?.scrollToSelector?.isNotBlank() == true
+
+    private fun withSourceUa(headers: Map<String, String>): Map<String, String> {
+        if (!usesDesktopLayout) return headers
+        if (headers.keys.any { it.equals("User-Agent", ignoreCase = true) }) return headers
+        val out = LinkedHashMap(headers)
+        out["User-Agent"] = Net.DESKTOP_UA
+        return out
+    }
+
     private fun requestUrl(
         req: RequestConfig,
         vars: Map<String, String?>,
@@ -215,7 +227,7 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
             val name = sanitizeHeaderName(rawName) ?: continue
             headers[name] = sanitizeHeaderValue(render(rawValue, vars).orEmpty())
         }
-        return headers
+        return withSourceUa(headers)
     }
 
     private suspend fun fetchRequest(
@@ -815,7 +827,7 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         map: MediaMapConfig,
     ): Map<String, String> {
         return runCatching {
-            val doc = Net.fetch(url).doc
+            val doc = Net.fetch(url, headers = withSourceUa(emptyMap())).doc
             val out = HashMap<String, String>()
             for (card in doc.select(cfg.itemSelector)) {
                 val summary = parseMedia(card, map, doc) ?: continue
@@ -977,7 +989,7 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
                 val rawUrl = render(cfg.request.url, vars).orEmpty()
                 val query = cfg.request.query.map { (k, v) -> k to render(v, vars).orEmpty() } + extraQuery
                 val url = if (query.isEmpty()) rawUrl else Net.withQuery(rawUrl, query.toMap())
-                val headers = cfg.request.headers.associate { (k, v) -> k to render(v, vars).orEmpty() }
+                val headers = withSourceUa(cfg.request.headers.associate { (k, v) -> k to render(v, vars).orEmpty() })
                 val body = Net.getText(
                     url,
                     referer = render(cfg.request.referer, vars),
@@ -1720,7 +1732,7 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
     ): ResolvedStream {
         val referer = siteUrl(server.refererPath)
         val target = siteUrl(server.playUrl)
-        val raw = Net.fetchRaw(target, referer = referer)
+        val raw = Net.fetchRaw(target, referer = referer, headers = withSourceUa(emptyMap()))
         val finalUrl = raw.finalUrl
         if (isCloudflareChallenge(raw.html, cfg.cloudflareMarkers)) {
             WebBridge.resolve(finalUrl)?.let { return it }
@@ -1758,7 +1770,7 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
         val vars = baseVars(media = media, server = server)
         val pageUrl = render(cfg.pageUrl, vars) ?: siteUrl(server.refererPath)
         vars["pageUrl"] = pageUrl
-        val page = Net.fetch(pageUrl)
+        val page = Net.fetch(pageUrl, headers = withSourceUa(emptyMap()))
         val csrf = cleanText(page.doc.selectFirst(cfg.csrfSelector)?.attr(cfg.csrfAttr)).orEmpty()
         val cookieUrl = render(cfg.cookieUrl, vars) ?: baseUrl
         val rawCookie = cookieValue(Net.cookieHeader(cookieUrl).orEmpty(), cfg.cookieName)

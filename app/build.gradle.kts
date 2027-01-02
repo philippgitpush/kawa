@@ -21,8 +21,8 @@ android {
         minSdk = 24
         targetSdk = 37
         buildConfigField("String", "BUILD_REVISION", "\"$buildRevision\"")
-        versionCode = 17
-        versionName = "1.6.2"
+        versionCode = 18
+        versionName = "1.6.3"
     }
 
     buildTypes {
