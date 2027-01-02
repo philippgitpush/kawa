@@ -3,6 +3,7 @@ package com.philippgitpush.kawa.data
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -40,6 +41,12 @@ private val HTML_TITLE_REGEX =
     Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
 private val FRAME_BRIDGE_TOKEN_REGEX = Regex("(?:var|let|const)\\s+t\\s*=\\s*[\"']([^\"']+)[\"']")
 
+fun isDdosGuardChallenge(html: String): Boolean {
+    if (html.isBlank()) return false
+    return html.contains("ddos-guard", ignoreCase = true) ||
+            html.contains("Checking your browser before accessing", ignoreCase = true)
+}
+
 fun isCloudflareChallenge(html: String): Boolean {
     if (html.isBlank()) return false
     return html.contains("Just a moment", ignoreCase = true) ||
@@ -48,7 +55,8 @@ fun isCloudflareChallenge(html: String): Boolean {
             html.contains("cf-turnstile", ignoreCase = true) ||
             html.contains("challenges.cloudflare.com", ignoreCase = true) ||
             html.contains("cf-browser-verification", ignoreCase = true) ||
-            html.contains("challenge-running", ignoreCase = true)
+            html.contains("challenge-running", ignoreCase = true) ||
+            isDdosGuardChallenge(html)
 }
 
 /** Handles a configurable verification gate (Altcha proof-of-work, Turnstile/browser fallback). */
@@ -338,7 +346,7 @@ fun queryParam(url: String, name: String): String? = runCatching {
     null
 }.getOrNull()
 
-/** Resolves hoster and embed pages into a playable stream. */
+/** Resolves player pages and embeds to media URLs and playback metadata. */
 object Hosts {
     private const val MAX_IFRAME_DEPTH = 3
     private const val MAX_OBJECT_LITERAL_CHARS = 200_000
@@ -409,7 +417,9 @@ object Hosts {
             "firestream", "flyfile", "vidara", "generic" -> hinted
 
             else -> when {
-                host.contains("voe.") || host.contains("jilliandescribe") || host.contains("allisonargueworker") -> "voe"
+                host.contains("voe.") || host.contains("jilliandescribe") || host.contains("allisonargueworker") ||
+                        host.contains("michelewrongrise") -> "voe"
+
                 host.contains("vidmoly") -> "vidmoly"
                 host.contains("dood") || host.contains("playmogo") || host.contains("dsvplay") ||
                         host.contains("myvidplay") || host.contains("do7go") || host.contains("d000d") ||
@@ -606,114 +616,168 @@ object Hosts {
         val videoId = idMatch.groupValues[2]
         val origin = originOf(url)
         val apiPrefix = if (linkType == "e") "embed/" else ""
-        val baseHeaders = mapOf(
-            "Referer" to url,
-            "Origin" to origin,
-            "Accept" to "application/json, text/plain, */*",
-        )
+        val embedParent = url
 
-        val (detailsBody, captchaRequired) = coroutineScope {
-            val detailsJob = async {
-                Net.getText("$origin/api/videos/$videoId/${apiPrefix}details", referer = url, headers = baseHeaders)
-            }
-            val settingsJob = async {
-                runCatchingSafe {
-                    val settings = Net.getText(
-                        "$origin/api/videos/$videoId/${apiPrefix}settings",
-                        referer = url,
-                        headers = baseHeaders
-                    )
-                    JSONObject(settings).optBoolean("captcha_required", false)
-                }.getOrDefault(false)
-            }
-            detailsJob.await() to settingsJob.await()
-        }
-        val embedFrame = JSONObject(detailsBody).optString("embed_frame_url")
+        val detailsBody = Net.getText(
+            "$origin/api/videos/$videoId/${apiPrefix}details",
+            referer = embedParent,
+            headers = mapOf("Accept" to "*/*", "X-Embed-Parent" to embedParent),
+            httpClient = Net.hostClient,
+        )
+        val details = runCatching { JSONObject(detailsBody) }.getOrNull()
+            ?: throw CaptchaRequiredException(embedParent, referer, provider)
+        val embedFrame = details.optString("embed_frame_url")
             .ifBlank { throw SourceException("$provider: ${t("resolution.embed_address_missing")}") }
-        val playbackDomain = originOf(embedFrame)
+        val embedOrigin = originOf(embedFrame)
+        val directBase = details.optString("direct_base_url").trim().trimEnd('/')
+            .takeIf { it.isNotBlank() } ?: embedOrigin
 
+        var captchaRequired = false
+        runCatching {
+            val settingsBody = Net.getText(
+                "$embedOrigin/api/videos/$videoId/embed/settings",
+                referer = embedFrame,
+                headers = mapOf("Accept" to "*/*", "X-Embed-Parent" to embedParent),
+                httpClient = Net.hostClient,
+            )
+            captchaRequired = JSONObject(settingsBody).optBoolean("captcha_required", false)
+        }
+        runCatching {
+            android.util.Log.i(
+                "KawaPlay",
+                "filemoon details embed=$embedFrame direct=$directBase captcha=$captchaRequired",
+            )
+        }
+
+        // The direct playback API is served from a dedicated origin that requires browser-like
+        // proof-of-humanity headers: a waiting period between challenge and attestation, a
+        // consistent client fingerprint (the server rejects requests without a timezone), and
+        // the direct API envelope (Content-Type text/plain with {headers, body}).
+        val challengeStarted = System.currentTimeMillis()
         val challengeResp = Net.postEmpty(
-            url = "$playbackDomain/api/videos/access/challenge",
+            url = "$directBase/api/videos/access/challenge",
             referer = embedFrame,
-            headers = mapOf("Origin" to playbackDomain, "Content-Type" to "application/json"),
+            headers = mapOf("Origin" to embedOrigin, "Accept" to "*/*"),
+            httpClient = Net.hostClient,
         )
+        val challengeCode = challengeResp.code
         val challengeBody = challengeResp.use { it.body?.string().orEmpty() }
-        val challenge = JSONObject(challengeBody)
-        val challengeId = challenge.optString("challenge_id")
-        val nonce = challenge.optString("nonce")
-        if (challengeId.isBlank() || nonce.isBlank()) throw SourceException(
-            "$provider: ${
-                t("resolution.challenge_failed")
-            }"
-        )
+        val challengeJson = runCatching { JSONObject(challengeBody) }.getOrNull()
+        val challengeId = challengeJson?.optString("challenge_id").orEmpty()
+        val nonce = challengeJson?.optString("nonce").orEmpty()
+        if (challengeId.isBlank() || nonce.isBlank()) {
+            if (challengeCode == 403 || challengeCode == 429 || challengeCode == 428) {
+                throw CaptchaRequiredException(embedFrame, referer, provider)
+            }
+            throw SourceException("$provider: ${t("resolution.challenge_failed")}")
+        }
+        delay(160)
 
-        var viewerId = UUID.randomUUID().toString().replace("-", "")
-        var deviceId = UUID.randomUUID().toString().replace("-", "")
         val attestation = generateAttestation(nonce)
-
+        val client = JSONObject().apply {
+            put("user_agent", Net.UA)
+            put("architecture", "arm")
+            put("bitness", "64")
+            put("platform", "Android")
+            put("platform_version", "14")
+            put("model", "Pixel 8")
+            put("pixel_ratio", 2.625)
+            put("screen_width", 412)
+            put("screen_height", 915)
+            put("color_depth", 24)
+            put("languages", JSONArray().put("de-DE").put("en-US"))
+            put("timezone", java.util.TimeZone.getDefault().id)
+            put("hardware_concurrency", Runtime.getRuntime().availableProcessors().coerceIn(1, 16))
+            put("device_memory", 4)
+            put("touch_points", 1)
+            put("pointer_type", "coarse,touch")
+        }
         val attestPayload = JSONObject().apply {
-            put("viewer_id", viewerId)
-            put("device_id", deviceId)
+            put("purpose", "watch")
+            put("viewer_id", "")
+            put("device_id", "")
             put("challenge_id", challengeId)
             put("nonce", nonce)
             put("signature", attestation.first)
             put("public_key", attestation.second)
-            put("client", JSONObject().apply {
-                put("user_agent", Net.UA)
-                put("architecture", "x86")
-                put("bitness", "64")
-                put("platform", "Windows")
-                put("platform_version", "10.0.0")
-                put("pixel_ratio", 1.0)
-                put("screen_width", 1920)
-                put("screen_height", 1080)
-                put("languages", JSONArray().put("en-US"))
-            })
-            put("storage", JSONObject().apply {
-                put("cookie", viewerId)
-                put("local_storage", viewerId)
-                put("indexed_db", "$viewerId:$deviceId")
-                put("cache_storage", "$viewerId:$deviceId")
-            })
+            put("client", client)
+            put("storage", JSONObject())
             put("attributes", JSONObject().put("entropy", "high"))
         }
-        val attestResp = Net.postJson(
-            url = "$playbackDomain/api/videos/access/attest",
-            json = attestPayload.toString(),
+        val attestEnvelope = JSONObject().apply {
+            put("headers", JSONObject())
+            put("body", attestPayload)
+        }
+        val waited = (System.currentTimeMillis() - challengeStarted).coerceAtLeast(100L)
+        val attestResp = Net.postText(
+            url = "$directBase/api/videos/access/attest?waited=$waited",
+            body = attestEnvelope.toString(),
+            contentType = "text/plain",
             referer = embedFrame,
-            headers = mapOf("Origin" to playbackDomain),
+            headers = mapOf("Origin" to embedOrigin, "Accept" to "*/*"),
+            httpClient = Net.hostClient,
         )
+        val attestCode = attestResp.code
         val attestBody = attestResp.use { it.body?.string().orEmpty() }
-        val attestJson = JSONObject(attestBody)
-        val token = attestJson.optString("token")
-            .ifBlank { throw SourceException("$provider: ${t("resolution.attest_failed")}") }
-        viewerId = attestJson.optString("viewer_id", viewerId)
-        deviceId = attestJson.optString("device_id", deviceId)
-        val confidence = attestJson.opt("confidence") as? Number ?: 0.0
+        val attestJson = runCatching { JSONObject(attestBody) }.getOrNull()
+        val attestToken = attestJson?.optString("token").orEmpty()
+        if (attestToken.isBlank()) {
+            runCatching {
+                android.util.Log.i("KawaPlay", "filemoon attest failed code=$attestCode body=${attestBody.take(160)}")
+            }
+            if (attestCode == 403 || attestCode == 429 || attestCode == 428) {
+                throw CaptchaRequiredException(embedFrame, referer, provider)
+            }
+            throw SourceException("$provider: ${t("resolution.attest_failed")}")
+        }
+        val viewerId = attestJson?.optString("viewer_id").orEmpty()
+        val deviceId = attestJson?.optString("device_id").orEmpty()
+        val confidence = attestJson?.opt("confidence") as? Number ?: 0.0
+        val tokenPayload = runCatching {
+            JSONObject(String(b64UrlDecode(attestToken.substringBefore('.')), Charsets.UTF_8))
+        }.getOrNull()
+        val browserVerified = tokenPayload?.optJSONObject("tls") != null
+        if (!browserVerified) {
+            // Request browser verification rather than treating a placeholder as playable media.
+            throw CaptchaRequiredException(embedParent, referer, provider)
+        }
 
         val fingerprint = JSONObject().apply {
-            put("token", token)
+            put("token", attestToken)
             put("viewer_id", viewerId)
             put("device_id", deviceId)
             put("confidence", confidence)
         }
-        val playbackHeaders = mutableMapOf(
-            "Origin" to playbackDomain,
-            "X-Embed-Parent" to url,
-            "Content-Type" to "application/json",
+        val playbackHeaders = mapOf(
+            "Origin" to embedOrigin,
+            "X-Embed-Parent" to embedParent,
+            "Accept" to "*/*",
         )
 
+        var captchaToken: String? = null
         if (captchaRequired) {
             val captchaResp = Net.postJson(
-                url = "$playbackDomain/api/videos/$videoId/embed/captcha",
+                url = "$embedOrigin/api/videos/$videoId/embed/captcha",
                 json = JSONObject().put("fingerprint", fingerprint).toString(),
                 referer = embedFrame,
                 headers = playbackHeaders,
+                httpClient = Net.hostClient,
             )
+            val capCode = captchaResp.code
             val capBody = captchaResp.use { it.body?.string().orEmpty() }
-            val capJson = JSONObject(capBody)
+            val capJson = runCatching { JSONObject(capBody) }.getOrNull()
+                ?: run {
+                    if (capCode == 403 || capCode == 429 || capCode == 428) {
+                        throw CaptchaRequiredException(embedFrame, referer, provider)
+                    }
+                    throw SourceException("$provider: ${t("resolution.captcha_verification_failed")}")
+                }
+            if (capJson.optBoolean("picture", false)) {
+                // An image-selection CAPTCHA cannot be solved automatically.
+                throw CaptchaRequiredException(embedFrame, referer, provider)
+            }
             val powNonce = capJson.optString("pow_nonce")
-            val difficulty = capJson.optInt("pow_difficulty", 16)
+            val difficulty = capJson.optInt("pow_difficulty", 12)
             val powToken = capJson.optString("pow_token")
             if (powNonce.isBlank() || powToken.isBlank()) throw SourceException(
                 "$provider: ${
@@ -722,7 +786,7 @@ object Hosts {
             )
             val solution = solvePowAsync(powNonce, difficulty)
             val verifyResp = Net.postJson(
-                url = "$playbackDomain/api/videos/$videoId/embed/captcha/verify",
+                url = "$embedOrigin/api/videos/$videoId/embed/captcha/verify",
                 json = JSONObject().apply {
                     put("pow_token", powToken)
                     put("solution", solution)
@@ -730,26 +794,58 @@ object Hosts {
                 }.toString(),
                 referer = embedFrame,
                 headers = playbackHeaders,
+                httpClient = Net.hostClient,
             )
             val verifyBody = verifyResp.use { it.body?.string().orEmpty() }
-            val captchaToken = JSONObject(verifyBody).optString("token")
-            if (captchaToken.isBlank()) throw SourceException(
+            val verifyJson = runCatching { JSONObject(verifyBody) }.getOrNull()
+            val captchaTokenValue = verifyJson?.optString("token").orEmpty()
+            val status = verifyJson?.optString("status").orEmpty()
+            runCatching {
+                android.util.Log.i(
+                    "KawaPlay",
+                    "filemoon captcha status=$status difficulty=$difficulty solution=$solution token=${captchaTokenValue.isNotBlank()}",
+                )
+            }
+            if (status != "ok" || captchaTokenValue.isBlank()) throw SourceException(
                 "$provider: ${
                     t("resolution.captcha_verification_failed")
                 }"
             )
-            playbackHeaders["X-Captcha-Token"] = captchaToken
+            captchaToken = captchaTokenValue
         }
 
-        val playbackResp = Net.postJson(
-            url = "$playbackDomain/api/videos/$videoId/embed/playback",
-            json = JSONObject().put("fingerprint", fingerprint).toString(),
+        val innerHeaders = JSONObject().apply {
+            put("X-Embed-Parent", embedParent)
+            if (!captchaToken.isNullOrBlank()) put("X-Captcha-Token", captchaToken)
+        }
+        val playbackEnvelope = JSONObject().apply {
+            put("headers", innerHeaders)
+            put("body", JSONObject().put("fingerprint", fingerprint))
+        }
+        val playbackResp = Net.postText(
+            url = "$directBase/api/videos/$videoId/embed/playback?pass=loader",
+            body = playbackEnvelope.toString(),
+            contentType = "text/plain",
             referer = embedFrame,
-            headers = playbackHeaders,
+            headers = mapOf("Origin" to embedOrigin, "Accept" to "*/*"),
+            httpClient = Net.hostClient,
         )
+        val playbackCode = playbackResp.code
         val playbackBody = playbackResp.use { it.body?.string().orEmpty() }
-        val playback = JSONObject(playbackBody).optJSONObject("playback")
-            ?: throw SourceException("$provider: ${t("resolution.playback_data_missing")}")
+        val playbackJson = runCatching { JSONObject(playbackBody) }.getOrNull()
+        val playback = playbackJson?.optJSONObject("playback")
+            ?: run {
+                runCatching {
+                    android.util.Log.i(
+                        "KawaPlay",
+                        "filemoon playback failed code=$playbackCode body=${playbackBody.take(160)}"
+                    )
+                }
+                if (playbackCode == 403 || playbackCode == 428) {
+                    throw CaptchaRequiredException(embedFrame, referer, provider)
+                }
+                throw SourceException("$provider: ${t("resolution.playback_data_missing")}")
+            }
 
         val decrypted = decryptPlayback(playback)
         val json = JSONObject(decrypted)
@@ -757,16 +853,33 @@ object Hosts {
             json.optJSONArray("sources") ?: throw SourceException("$provider: ${t("source.none")}")
         val first = sources.optJSONObject(0) ?: throw SourceException("$provider: ${t("source.none")}")
         val streamUrl = first.optString("url")
+            .ifBlank { first.optString("backup_url") }
+            .ifBlank { first.optString("spare_url") }
             .ifBlank { throw SourceException("$provider: ${t("stream.no_url")}") }
 
+        // A successful response may still point to a short preview. Duration is a heuristic.
+        if (streamUrl.contains(".m3u8", ignoreCase = true)) {
+            val seconds = HlsProbe.durationSeconds(streamUrl, referer = embedFrame)
+            if (seconds != null && seconds < HlsProbe.MIN_FEATURE_SECONDS) {
+                runCatching {
+                    android.util.Log.i("KawaPlay", "filemoon decoy stream ${seconds}s, retrying via webview")
+                }
+                throw CaptchaRequiredException(embedParent, referer, provider)
+            }
+        }
+
         val subtitles = ArrayList<SubtitleTrack>()
-        val subs = json.optJSONArray("subtitles") ?: json.optJSONArray("captions")
+        val subs = json.optJSONArray("subtitles") ?: json.optJSONArray("captions") ?: json.optJSONArray("tracks")
         if (subs != null) {
             for (i in 0 until subs.length()) {
                 val s = subs.optJSONObject(i) ?: continue
-                val file = s.optString("url").ifBlank { s.optString("file") }
-                val label =
-                    s.optString("label").ifBlank { s.optString("language").ifBlank { t("common.subtitles") } }
+                val file = s.optString("url")
+                    .ifBlank { s.optString("file") }
+                    .ifBlank { s.optString("src") }
+                val label = s.optString("label")
+                    .ifBlank { s.optString("language") }
+                    .ifBlank { s.optString("name") }
+                    .ifBlank { t("common.subtitles") }
                 val full = absoluteUrl(embedFrame, file) ?: continue
                 subtitles.add(SubtitleTrack(full, label, languageFromLabel(label)))
             }
@@ -776,7 +889,7 @@ object Hosts {
             url = streamUrl,
             headers = mapOf(
                 "Referer" to embedFrame,
-                "Origin" to playbackDomain,
+                "Origin" to embedOrigin,
                 "User-Agent" to Net.UA,
             ),
             isHls = streamUrl.contains(".m3u8"),

@@ -194,7 +194,7 @@ fun localizeMediaStatus(raw: String?): String? {
     }
 }
 
-/** Picks the default stream: first German stream if available, otherwise the first listed. */
+/** Prefers German dubbing, then other German options, then any dubbed option. */
 fun pickDefaultServer(servers: List<StreamServer>): StreamServer {
     if (servers.isEmpty()) throw SourceException(t("common.no_streams_found"))
     val ranked = rankServers(servers)

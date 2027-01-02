@@ -39,14 +39,24 @@ data class CaptchaSession(
     val refererUrl: String?,
     val scrollToSelector: String?,
     val state: StateFlow<CaptchaState>,
-    /** Incremented when the hosted browser may now be enough to resolve the stream; triggers a silent retry. */
+    /** Signals that browser state has changed and playback can be checked again. */
     val probeTick: StateFlow<Int>,
     /** True once silent auto-solving did not finish and the manual QR flow should be shown. */
     val autoFailed: StateFlow<Boolean>,
     internal val setState: (CaptchaState) -> Unit,
     internal val requestProbe: () -> Unit,
     internal val setAutoFailed: (Boolean) -> Unit,
-)
+) {
+    /**
+     * True while a DDoS-Guard JavaScript challenge is still running in the WebView. Resolver
+     * probes must not hit the protected URL during that time: concurrent requests invalidate
+     * the challenge and the browser would restart its fingerprint check forever.
+     */
+    internal val gateActive = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** True after the first page finished loading and was classified as challenge or regular page. */
+    internal val pageChecked = java.util.concurrent.atomic.AtomicBoolean(false)
+}
 
 object CaptchaBroker {
     private val sessions = ConcurrentHashMap<String, CaptchaSession>()
@@ -1034,6 +1044,10 @@ object LocalWebServer {
         "casalemedia", "contextweb", "sharethrough", "spotxchange", "teads.tv", "yieldmo",
         "smaato", "inmobi", "applovin", "unityads", "vungle", "adcolony", "chartboost",
         "startapp", "leadbolt", "adblockdetector", "netriven", "popads", "adnxs",
+        // Hoster ad scripts/networks: Filemoon's llvpn tag, its ExoClick VAST/creative hosts and
+        // the popunder/tracker domains used by Doodstream and Filemoon pages.
+        "llvpn", "luugy", "magsrv", "bxcdn", "adsco.re", "eartismadeofl", "ukankingwithea",
+        "ozotypealisp", "vaguityapsisgoalee", "antsyunboned", "blockadsnot",
     )
 
     internal fun isAdHost(host: String): Boolean {

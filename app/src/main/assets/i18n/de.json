@@ -72,7 +72,7 @@
   "detail.choose_stream": "Stream aussuchen",
   "detail.episode_count": "%1$s Folgen",
   "detail.episodes_load_failed": "Folgen konnten nicht geladen werden",
-  "detail.language_provider_and_subtitles_can_also_be_changed_in_the_playe": "Sprachfassung, Anbieter und Untertitel lassen sich auch im Player wechseln",
+
   "detail.language_version": "Sprachfassung",
   "detail.load_failed": "Details konnten nicht geladen werden",
   "detail.loading_episodes": "Folgen werden geladen",
@@ -145,8 +145,8 @@
   "player.skip_intro": "Intro überspringen",
   "player.skip_preview": "Vorschau überspringen",
   "player.skip_recap": "Recap überspringen",
-  "player.source_language_version": "Sprachfassung der Quelle",
-  "player.source_language_version_reloads_the_stream": "Sprachversion der Quelle – lädt den Stream neu",
+
+
   "player.sub_embedded": "Im Video",
   "player.sub_none": "Keine Untertitel",
   "player.sub_searching": "Suche nach Untertiteln…",

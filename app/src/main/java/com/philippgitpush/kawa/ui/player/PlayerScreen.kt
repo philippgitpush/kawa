@@ -638,7 +638,7 @@ fun PlayerScreen(
                 val subtitles = subtitleConfigs.map { singleFactory.createMediaSource(it, C.TIME_UNSET) }
                 MergingMediaSource(mainSource, *subtitles.toTypedArray())
             }
-            // Reused decoders can retain the previous stream's output dimensions.
+            // Reused decoders can retain the previous video’s output dimensions.
             if (exo.playbackState != Player.STATE_IDLE) exo.stop()
             exo.setMediaSource(mediaSource, atMs.coerceAtLeast(0L))
             textDisabled = true
@@ -682,7 +682,7 @@ fun PlayerScreen(
         focusRootClean()
     }
 
-    /** Tries the next untried stream (same language first); shows the no-stream screen when exhausted. */
+    /** Prefers alternatives in the same language before reporting that none remain. */
     fun failCurrentServer(reason: String) {
         if (phase is Phase.Ready) runCatching { saveProgressNow() }
         clearOverlays(resetSkipDismissed = true)
@@ -912,9 +912,13 @@ fun PlayerScreen(
 
     // ------------------------------------------------------------ listeners
 
+    var videoHeight by remember(exo) { mutableStateOf(exo.videoSize.height) }
     DisposableEffect(exo) {
         val listener = object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
+                if (events.contains(Player.EVENT_VIDEO_SIZE_CHANGED)) {
+                    videoHeight = player.videoSize.height
+                }
                 if (events.contains(Player.EVENT_POSITION_DISCONTINUITY) ||
                     events.contains(Player.EVENT_TIMELINE_CHANGED) ||
                     events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)
@@ -962,7 +966,7 @@ fun PlayerScreen(
         }
     }
 
-    // Falls back automatically when playback errors after the stream was ready.
+    // Handle playback errors that occur after the player reaches the ready state.
     LaunchedEffect(playbackError, phase) {
         val err = playbackError ?: return@LaunchedEffect
         if (phase is Phase.Ready) {
@@ -1675,7 +1679,7 @@ fun PlayerScreen(
                     val controlsSkip = activeSkipSegment?.takeIf { skipOverlayVisible }
                     PlayerControls(
                         title = route.media.title,
-                        subtitle = subtitle,
+                        subtitle = if (videoHeight > 0) "$subtitle · ${videoHeight}p" else subtitle,
                         ui = ui,
                         clock = clock,
                         actions = actions,

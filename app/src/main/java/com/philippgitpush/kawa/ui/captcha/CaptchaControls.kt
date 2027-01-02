@@ -14,36 +14,29 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas as ComposeCanvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -55,8 +48,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.runtime.mutableStateOf
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
@@ -117,99 +109,38 @@ internal fun CaptchaContentLayout(
     }
 }
 
+internal fun groupedAlternatives(options: List<StreamServer>, current: StreamServer?): List<List<StreamServer>> {
+    fun StreamServer.track() = languageLabel.ifBlank { language }.trim().lowercase() to languageKind
+    val preferred = current?.track()
+    return options.filter { it != current && it.playUrl.isNotBlank() }
+        .groupBy { it.track() }
+        .entries.sortedBy { it.key != preferred }
+        .map { (_, servers) ->
+            servers.distinctBy { it.provider.trim().lowercase() to it.quality.orEmpty().trim().lowercase() }
+        }
+}
+
 @Composable
 internal fun CaptchaSourcePicker(
-    options: List<StreamServer>,
+    options: List<List<StreamServer>>,
     onSelect: (StreamServer) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val portrait = isHandheldPortrait()
-    val firstFocus = remember { FocusRequester() }
-    val backFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { requestFocusNow(firstFocus, attempts = 20) }
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        ProvideKawaDensity {
-            ModalBackdrop(
-                onDismiss = onDismiss,
-                scrimColor = Palette.Deep.copy(alpha = 0.82f),
-                contentAlignment = Alignment.Center,
-            ) { panelModifier ->
-                Column(
-                    modifier = panelModifier
-                        .then(
-                            if (portrait) Modifier.safeDrawingPadding().padding(16.dp).width(560.dp)
-                            else Modifier.width(560.dp)
-                        )
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Palette.Card)
-                        .border(1.dp, Palette.HairlineStrong, RoundedCornerShape(16.dp))
-                        .padding(24.dp),
-                ) {
-                    Text(
-                        text = t("captcha.choose_source"),
-                        color = Palette.Text,
-                        style = MaterialTheme.typography.headlineSmall,
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 420.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        options.forEachIndexed { index, server ->
-                            TvClickable(
-                                onClick = { onSelect(server) },
-                                modifier = Modifier.fillMaxWidth(),
-                                focusRequester = if (index == 0) firstFocus else null,
-                            ) { focused ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (focused) Palette.RaisedHigh else Palette.Card)
-                                        .border(
-                                            width = if (focused) 2.dp else 1.dp,
-                                            color = if (focused) Palette.AccentHigh else Palette.HairlineStrong,
-                                            shape = RoundedCornerShape(8.dp),
-                                        )
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            text = server.displayLabel,
-                                            color = Palette.Text,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            maxLines = 1,
-                                        )
-                                        if (server.languageLabel.isNotBlank()) {
-                                            Text(
-                                                text = server.languageLabel,
-                                                color = Palette.Muted,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(14.dp))
-                    SecondaryButton(
-                        text = t("common.back"),
-                        onClick = onDismiss,
-                        focusRequester = backFocus,
-                    )
-                }
-            }
-        }
-    }
+    val servers = remember(options) { options.flatten() }
+    val first = servers.firstOrNull() ?: return
+    val language = remember(options) { mutableStateOf(LangOption(first.languageKind, first.languageLabel)) }
+    PlaySheet(
+        title = t("captcha.choose_source"),
+        loading = false,
+        error = null,
+        servers = servers,
+        selectedLang = language.value,
+        onSelectLang = { language.value = it },
+        onRetry = onDismiss,
+        onDismiss = onDismiss,
+        onPick = onSelect,
+        focusRequester = remember { FocusRequester() },
+    )
 }
 
 @Composable

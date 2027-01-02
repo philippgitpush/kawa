@@ -80,9 +80,8 @@ internal fun sanitizeReferer(referer: String?): String? =
 
 object Net {
     const val UA =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-    const val MOBILE_UA =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    const val MOBILE_UA = UA
 
     private object MemoryCookieJar : okhttp3.CookieJar {
         private val cookies = ArrayList<okhttp3.Cookie>()
@@ -492,8 +491,25 @@ object Net {
         json: String,
         referer: String? = null,
         headers: Map<String, String> = emptyMap(),
+        httpClient: OkHttpClient = client,
+    ): Response = postText(
+        url = url,
+        body = json,
+        contentType = "application/json; charset=utf-8",
+        referer = referer,
+        headers = headers,
+        httpClient = httpClient,
+    )
+
+    suspend fun postText(
+        url: String,
+        body: String,
+        contentType: String,
+        referer: String? = null,
+        headers: Map<String, String> = emptyMap(),
+        httpClient: OkHttpClient = client,
     ): Response = withContext(Dispatchers.IO) {
-        val body = json.toRequestBody("application/json; charset=utf-8".toMediaType())
+        val requestBody = body.toRequestBody(contentType.toMediaType())
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", UA)
@@ -501,25 +517,27 @@ object Net {
             .header("Accept-Language", "de-DE,de;q=0.9,en;q=0.6")
             .apply { sanitizeReferer(referer)?.let { header("Referer", it) } }
             .apply { for ((k, v) in headers) sanitizeHeaderName(k)?.let { header(it, sanitizeHeaderValue(v)) } }
-            .post(body)
+            .post(requestBody)
             .build()
-        withTlsFallback(client) { c -> c.newCall(req).awaitResponse() }
+        withTlsFallback(httpClient) { c -> c.newCall(req).awaitResponse() }
     }
 
     suspend fun postEmpty(
         url: String,
         referer: String? = null,
         headers: Map<String, String> = emptyMap(),
+        httpClient: OkHttpClient = client,
     ): Response = withContext(Dispatchers.IO) {
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", UA)
             .header("Accept", "application/json, text/plain, */*")
+            .header("Accept-Language", "de-DE,de;q=0.9,en;q=0.6")
             .apply { sanitizeReferer(referer)?.let { header("Referer", it) } }
             .apply { for ((k, v) in headers) sanitizeHeaderName(k)?.let { header(it, sanitizeHeaderValue(v)) } }
             .post(ByteArray(0).toRequestBody(null))
             .build()
-        withTlsFallback(client) { c -> c.newCall(req).awaitResponse() }
+        withTlsFallback(httpClient) { c -> c.newCall(req).awaitResponse() }
     }
 
     fun withQuery(base: String, params: Map<String, String>): String {

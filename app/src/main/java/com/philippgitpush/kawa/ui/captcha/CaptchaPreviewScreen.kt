@@ -14,7 +14,7 @@ import kotlinx.coroutines.delay
 /**
  * Debug-only preview of the captcha handoff. Opens a live session with a test target URL; when
  * the phone page reports "done", the preview fakes a short verification and resets so the flow
- * can be inspected repeatedly without needing a real stream challenge.
+ * can be inspected repeatedly without a live verification session.
  */
 @Composable
 fun CaptchaPreviewScreen(onClose: () -> Unit) {

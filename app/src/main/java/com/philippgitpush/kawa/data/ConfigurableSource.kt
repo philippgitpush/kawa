@@ -1709,6 +1709,7 @@ class ConfigurableSource(val def: SourceDefinition) : Source {
 
     private fun isCloudflareChallenge(html: String, markers: List<String>): Boolean {
         if (html.isBlank()) return false
+        if (isDdosGuardChallenge(html)) return true
         return markers.any { html.contains(it, ignoreCase = true) }
     }
 

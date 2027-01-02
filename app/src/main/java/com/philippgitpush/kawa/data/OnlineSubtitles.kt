@@ -146,7 +146,7 @@ internal object OnlineSubtitles {
                     response.use {
                         if (!it.isSuccessful) return@use null
                         val body = it.body ?: return@use null
-                        // Bound the decoded stream too, including gzip and chunked responses.
+                        // Limit the decoded response size even for gzip and chunked transfers.
                         if (body.contentLength() > MAX_BYTES || body.source().request(MAX_BYTES + 1)) return@use null
                         decodeSubtitleText(body.bytes())
                     }

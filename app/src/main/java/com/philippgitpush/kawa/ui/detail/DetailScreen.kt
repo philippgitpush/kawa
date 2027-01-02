@@ -58,7 +58,7 @@ import com.philippgitpush.kawa.data.CoverFormat
 import com.philippgitpush.kawa.data.ErrorReports
 import com.philippgitpush.kawa.data.EpisodeArt
 import com.philippgitpush.kawa.data.EpisodeItem
-import com.philippgitpush.kawa.data.LanguageKind
+
 import com.philippgitpush.kawa.data.MediaInfo
 import com.philippgitpush.kawa.data.MediaSummary
 import com.philippgitpush.kawa.data.ProgressEntry
@@ -67,7 +67,7 @@ import com.philippgitpush.kawa.data.Source
 import com.philippgitpush.kawa.data.Sources
 import com.philippgitpush.kawa.data.Store
 import com.philippgitpush.kawa.data.StreamServer
-import com.philippgitpush.kawa.data.isGermanLanguageLabel
+
 import com.philippgitpush.kawa.data.pickDefaultServer
 import com.philippgitpush.kawa.data.progressKey
 import com.philippgitpush.kawa.data.runCatchingSafe
@@ -791,13 +791,6 @@ fun DetailScreen(
                     sheetServers = list
                     if (list.isEmpty()) {
                         sheetError = t("common.no_streams_available")
-                    } else {
-                        val options = list.map { LangOption(it.languageKind, it.languageLabel) }.distinct()
-                        sheetLang = options.firstOrNull {
-                            it.kind == LanguageKind.DUB && isGermanLanguageLabel(it.label)
-                        } ?: options.firstOrNull {
-                            isGermanLanguageLabel(it.label)
-                        } ?: options.first()
                     }
                 }
                 .onFailure {
@@ -825,7 +818,7 @@ fun DetailScreen(
                 val result = runCatchingSafe { ServerCache.servers(source, item, lookupKey) }
                 val list = result.getOrNull()
                 if (list.isNullOrEmpty()) {
-                    // Fall back to the stream picker so the error and retry stay available.
+                    // Keep the error and retry action accessible through the provider picker.
                     sheetEpisode = ep
                     sheetOpen = true
                     sheetServers = emptyList()

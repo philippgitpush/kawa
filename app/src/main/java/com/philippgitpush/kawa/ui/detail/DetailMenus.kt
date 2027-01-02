@@ -5,15 +5,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -22,7 +17,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -42,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.philippgitpush.kawa.data.StreamServer
+import com.philippgitpush.kawa.data.pickPreferredServer
 import com.philippgitpush.kawa.data.t
 
 private val MenuShape = RoundedCornerShape(8.dp)
@@ -174,53 +169,18 @@ internal fun PlaySheet(
     onPick: (StreamServer) -> Unit,
     focusRequester: FocusRequester,
 ) {
-    val languages = remember(servers) {
-        servers.map { LangOption(it.languageKind, it.languageLabel) }.distinct()
+    val choices = remember(servers) { playbackChoices(servers) }
+    val preferred = remember(choices) { choices.takeIf { it.isNotEmpty() }?.let { pickPreferredServer(it) } }
+    val language = selectedLang ?: preferred?.let { LangOption(it.languageKind, it.languageLabel) }
+    val providers = remember(choices, language) {
+        choices.filter { LangOption(it.languageKind, it.languageLabel) == language }
     }
-    val langServers = remember(servers, selectedLang) {
-        servers.filter { selectedLang == null || it.languageLabel == selectedLang.label }
+    val preferredProvider = remember(providers) {
+        providers.takeIf { it.isNotEmpty() }?.let { pickPreferredServer(it) }
     }
-    val serverRows = remember(langServers) {
-        val occurrences = mutableMapOf<StreamServer, Int>()
-        langServers.map { server ->
-            // Equal entries still need separate lazy slots and focus targets.
-            val occurrence = occurrences[server] ?: 0
-            occurrences[server] = occurrence + 1
-            val key = org.json.JSONArray()
-                .put(server.provider).put(server.language).put(server.languageKind.name)
-                .put(server.languageLabel).put(server.playUrl).put(server.refererPath)
-                .put(server.quality ?: org.json.JSONObject.NULL).put(occurrence).toString()
-            key to server
-        }
-    }
-    val preferredKey = serverRows.firstOrNull()?.first
-    val serverListState = rememberLazyListState()
-    val retryFocus = remember { FocusRequester() }
-    val serverRequesters = remember(servers) { HashMap<String, FocusRequester>() }
-    fun serverRequester(key: String): FocusRequester =
-        serverRequesters.getOrPut(key) { FocusRequester() }
-
-    // Only take focus once per load/result; changing the language must never steal focus from a chip.
-    var resultFocusDone by remember { mutableStateOf(false) }
-    LaunchedEffect(loading) {
-        if (loading) resultFocusDone = false
-    }
-    LaunchedEffect(loading, error, servers) {
-        if (loading || resultFocusDone) return@LaunchedEffect
-        if (error != null) {
-            val ok = requestFocusNow(retryFocus, attempts = 20) ||
-                    requestFocusRetry(retryFocus, attempts = 4, delayMs = 60)
-            if (ok) resultFocusDone = true
-        } else if (servers.isNotEmpty()) {
-            val target = preferredKey?.let { serverRequester(it) } ?: focusRequester
-            val ok = requestFocusNow(target, attempts = 20) ||
-                    requestFocusRetry(target, attempts = 4, delayMs = 60)
-            if (ok) resultFocusDone = true
-        }
-    }
-    LaunchedEffect(selectedLang) {
-        // Keep the provider strip at its start when switching languages.
-        runCatching { serverListState.scrollToItem(0) }
+    if (!loading && error == null && choices.size == 1) {
+        LaunchedEffect(choices) { onPick(choices.single()) }
+        return
     }
 
     Dialog(
@@ -243,107 +203,60 @@ internal fun PlaySheet(
                 },
                 contentAlignment = Alignment.Center,
             ) { panelModifier ->
-                Column(
-                    panelModifier
-                        .width(720.dp)
-                        .clip(DialogShape)
-                        .background(Palette.Card)
-                        .border(1.dp, Palette.HairlineStrong, DialogShape)
-                        .padding(28.dp),
-                ) {
-                    Text(
-                        text = title,
-                        color = Palette.Text,
-                        style = MaterialTheme.typography.headlineSmall,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(20.dp))
+                val entries = buildList {
                     when {
-                        loading -> Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(
-                                color = Palette.AccentHigh,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                text = t("stream.searching"),
-                                color = Palette.Secondary,
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                        }
-
-                        error != null -> Column {
-                            Text(
-                                text = error,
-                                color = Palette.Negative,
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                            Spacer(Modifier.height(16.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                PrimaryButton(
-                                    text = t("common.try_again"),
-                                    onClick = onRetry,
-                                    focusRequester = retryFocus,
-                                )
-                                SecondaryButton(t("common.cancel"), onClick = onDismiss)
-                            }
+                        loading -> Unit
+                        error != null -> {
+                            add(MenuEntry("retry", t("common.try_again"), onClick = onRetry))
+                            add(MenuEntry("cancel", t("common.cancel"), onClick = onDismiss))
                         }
 
                         else -> {
+                            val languages = choices.map { LangOption(it.languageKind, it.languageLabel) }.distinct()
                             if (languages.size > 1) {
-                                Text(
-                                    text = t("detail.language_version"),
-                                    color = Palette.Muted,
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    languages.forEach { lang ->
-                                        ChoiceChip(
-                                            text = lang.label,
-                                            selected = lang == selectedLang,
-                                            onClick = { onSelectLang(lang) },
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(18.dp))
-                            }
-                            Text(
-                                text = t("common.provider"),
-                                color = Palette.Muted,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            LazyRow(
-                                state = serverListState,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                items(
-                                    serverRows,
-                                    key = { it.first },
-                                    contentType = { "server" },
-                                ) { (serverKey, server) ->
-                                    ChoiceChip(
-                                        text = server.displayLabel,
-                                        selected = preferredKey == serverKey,
-                                        onClick = { onPick(server) },
-                                        focusRequester = serverRequester(serverKey),
+                                add(MenuEntry("languages", t("detail.language_version"), header = true))
+                                languages.forEachIndexed { index, option ->
+                                    add(
+                                        MenuEntry(
+                                            "lang_$index", option.label, selected = option == language,
+                                            onClick = { onSelectLang(option) })
                                     )
                                 }
                             }
-                            Spacer(Modifier.height(14.dp))
-                            Text(
-                                text = t("detail.language_provider_and_subtitles_can_also_be_changed_in_the_playe"),
-                                color = Palette.Muted,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
+                            add(MenuEntry("providers", t("common.provider"), header = true))
+                            providers.forEachIndexed { index, server ->
+                                add(
+                                    MenuEntry(
+                                        "host_$index", server.displayLabel, selected = server == preferredProvider,
+                                        onClick = { onPick(server) })
+                                )
+                            }
                         }
                     }
+                }
+                PlayerMenuPanel(
+                    title = title,
+                    visibleEntries = entries,
+                    focusRequester = focusRequester,
+                    modifier = panelModifier.padding(12.dp),
+                    description = if (loading) t("stream.searching") else error,
+                    fadeEdges = true,
+                    initialFocusId = entries.firstOrNull { it.selected && it.id.startsWith("host_") }?.id,
+                ) {
+                    if (loading) CircularProgressIndicator(
+                        color = Palette.AccentHigh, strokeWidth = 2.dp,
+                        modifier = Modifier.padding(12.dp).size(20.dp),
+                    )
                 }
             }
         }
     }
+}
+
+internal fun playbackChoices(servers: List<StreamServer>): List<StreamServer> = servers.distinctBy {
+    Triple(
+        LangOption(it.languageKind, it.languageLabel),
+        it.provider.trim().lowercase(),
+        it.quality.orEmpty().trim().lowercase()
+    )
 }

@@ -43,7 +43,7 @@ object RequestOverlayPrefs {
 
 /**
  * Process-wide HTTP request counters gathered by [RequestStatsInterceptor] for every OkHttp
- * client in the app (sources, APIs, images and stream requests). Updates are synchronized and
+ * client in the app (sources, APIs, images and media requests). Updates are synchronized and
  * polled by the debug overlay, so requests can be recorded from any OkHttp thread.
  */
 object RequestStats {

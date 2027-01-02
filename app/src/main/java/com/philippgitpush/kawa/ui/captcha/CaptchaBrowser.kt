@@ -14,13 +14,15 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.padding
-import kotlin.math.roundToInt
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+import com.philippgitpush.kawa.data.CaptchaBroker
 import com.philippgitpush.kawa.data.CaptchaSession
 import com.philippgitpush.kawa.data.CaptchaState
 import com.philippgitpush.kawa.data.DnsSettings
 import com.philippgitpush.kawa.data.ErrorReports
+import com.philippgitpush.kawa.data.HlsProbe
 import com.philippgitpush.kawa.data.LocalWebServer
 import com.philippgitpush.kawa.data.Net
 import com.philippgitpush.kawa.data.ResolvedStream
@@ -35,8 +37,26 @@ import java.net.URI
 
 private val EMPTY_BYTES = ByteArray(0)
 
+// Used to inspect captured media playlists off the WebView request thread.
+private val MEDIA_PROBE_SCOPE = kotlinx.coroutines.CoroutineScope(
+    kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+)
+
+private fun isFilemoonTarget(host: String): Boolean {
+    val h = host.lowercase()
+    return h.contains("filemoon") || h.contains("byse") || h.contains("bxpway")
+}
+
+// The WebView must keep its own cookie store. Sharing the app's HTTP cookie jar would inject
+// stale challenge cookies from a failed resolve attempt and break verification challenges.
+private val WEBVIEW_PROXY_CLIENT by lazy {
+    Net.hostNoRedirectClient.newBuilder()
+        .cookieJar(okhttp3.CookieJar.NO_COOKIES)
+        .build()
+}
+
 private val KNOWN_HOSTER_HOSTS = listOf(
-    "voe.", "jilliandescribe", "allisonargueworker", "mikaylaarealike",
+    "voe.", "jilliandescribe", "allisonargueworker", "mikaylaarealike", "michelewrongrise",
     "vidmoly", "dood", "playmogo", "dsvplay", "myvidplay", "do7go", "d000d", "vide0.net",
     "filemoon", "byse", "bxpway", "vidsrc", "mp4upload", "streamtape", "mixdrop",
 )
@@ -57,7 +77,7 @@ private fun buildAdBlockJs(targetHost: String): String {
             if (!TARGET) return true;
             host = (host || '').toLowerCase();
             if (host === TARGET || host.endsWith('.' + TARGET) || TARGET.endsWith('.' + host)) return true;
-            return /(voe\.|jilliandescribe|allisonargueworker|mikaylaarealike|vidmoly|dood|playmogo|dsvplay|myvidplay|do7go|d000d|vide0\.net|filemoon|byse|bxpway|vidsrc|mp4upload|streamtape|mixdrop)/.test(host);
+            return /(voe\.|jilliandescribe|allisonargueworker|mikaylaarealike|michelewrongrise|vidmoly|dood|playmogo|dsvplay|myvidplay|do7go|d000d|vide0\.net|filemoon|byse|bxpway|vidsrc|mp4upload|streamtape|mixdrop)/.test(host);
           }
           try { window.open = function(){ return null; }; } catch (e) {}
           try { window.close = function(){}; } catch (e) {}
@@ -105,6 +125,96 @@ private fun buildAdBlockJs(targetHost: String): String {
     """.trimIndent()
 }
 
+/**
+ * Makes software-rendered WebViews report anisotropic texture filtering support. The hoster
+ * verification probe treats a missing extension as an automated client and escalates to a
+ * manual captcha, so provide a stable value before any page script runs.
+ */
+private fun buildFingerprintJs(): String = """
+    (function(){
+      try {
+        if (window.__kawaGlPatched) return;
+        window.__kawaGlPatched = true;
+        var ANISO = 0x84FF;
+        function patch(proto) {
+          if (!proto) return;
+          if (proto.getExtension) {
+            var origExt = proto.getExtension;
+            var extStr = Function.prototype.toString.call(origExt);
+            var ext = function(name) {
+              if (/anisotropic/i.test(String(name))) return { MAX_TEXTURE_MAX_ANISOTROPY_EXT: ANISO };
+              return origExt.call(this, name);
+            };
+            try { Object.defineProperty(ext, 'toString', { value: function(){ return extStr; } }); } catch (e) {}
+            proto.getExtension = ext;
+          }
+          if (proto.getParameter) {
+            var origPar = proto.getParameter;
+            var parStr = Function.prototype.toString.call(origPar);
+            var par = function(p) {
+              if (p === ANISO) return 16;
+              return origPar.call(this, p);
+            };
+            try { Object.defineProperty(par, 'toString', { value: function(){ return parStr; } }); } catch (e) {}
+            proto.getParameter = par;
+          }
+        }
+        patch(window.WebGLRenderingContext && WebGLRenderingContext.prototype);
+        patch(window.WebGL2RenderingContext && WebGL2RenderingContext.prototype);
+      } catch (e) {}
+    })();
+""".trimIndent()
+
+/**
+ * The verification overlay is rendered after the initial HTML loads. The script runs
+ * in both the page and its embedded player, automatically clicking the verification
+ * control and requesting playback.
+ */
+private fun buildFilemoonAutoJs(): String = """
+    (function(){
+      if (window.__kawaAutoPlay) return;
+      window.__kawaAutoPlay = true;
+      function clickGate() {
+        try {
+          if (document.querySelector('.captcha-gate[data-phase="image"]')) return;
+          var b = document.querySelector('button.captcha-gate__play');
+          if (b) { b.click(); return; }
+          var g = document.querySelector('.captcha-gate');
+          if (g && g.getAttribute('data-phase') === 'idle') { g.click(); }
+        } catch (e) {}
+      }
+      function kickPlayer() {
+        try {
+          var p = window.jwplayer ? window.jwplayer() : null;
+          var item = p && p.getPlaylistItem ? p.getPlaylistItem() : null;
+          var hasSources = !!(item && item.sources && item.sources.length);
+          var state = p && p.getState ? p.getState() : '';
+          if (hasSources && state !== 'playing' && state !== 'buffering') {
+            try { p.play(); } catch (e) {}
+          } else if (!hasSources) {
+            var icon = document.querySelector('.jw-display-icon-display, .jw-icon-display');
+            if (icon) { try { icon.click(); } catch (e) {} }
+          }
+          var v = document.querySelector('video');
+          if (v && v.paused && v.readyState > 0) { try { v.play(); } catch (e) {} }
+        } catch (e) {}
+      }
+      var ticks = 0;
+      var timer = setInterval(function(){
+        ticks++;
+        clickGate();
+        kickPlayer();
+        if (ticks > 240) clearInterval(timer);
+      }, 350);
+      function start() { clickGate(); kickPlayer(); }
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', start);
+      } else {
+        start();
+      }
+    })();
+""".trimIndent()
+
 internal fun FrameLayout.releaseBrowser(wv: WebView, control: WebCaptchaControl) {
     // Invalidate callbacks before removal. A dead renderer cannot navigate to about:blank.
     if (control.webView === wv) control.detach()
@@ -140,7 +250,7 @@ internal fun configureCaptchaWebView(
         displayZoomControls = false
         setSupportMultipleWindows(false)
         javaScriptCanOpenWindowsAutomatically = false
-        userAgentString = Net.UA
+        userAgentString = Net.MOBILE_UA
         @Suppress("DEPRECATION")
         allowFileAccess = false
         @Suppress("DEPRECATION")
@@ -166,19 +276,27 @@ internal fun configureCaptchaWebView(
     }
 
     val adBlockJs = buildAdBlockJs(targetHost)
+    val fingerprintJs = buildFingerprintJs()
+    val filemoonAutoJs = buildFilemoonAutoJs()
     val currentPageUrl = java.util.concurrent.atomic.AtomicReference<String?>(null)
 
     // WebView resolves hosts with the device resolver, which ignores Kawa's DNS preset.
     // With a custom preset active, GET requests go through the app's HTTP client instead so
     // the page uses the same DNS, cookies and TLS handling as the rest of the app.
     val proxyThroughApp = DnsSettings.selected().servers.isNotEmpty()
+    val filemoonSession = isFilemoonTarget(targetHost)
 
     fun appProxiedResponse(request: WebResourceRequest): WebResourceResponse? {
-        if (!proxyThroughApp) return null
         if (!request.method.equals("GET", ignoreCase = true)) return null
         val uri = request.url ?: return null
         val url = uri.toString()
         val requestHeaders = request.requestHeaders.orEmpty()
+        // Filemoon's SPA documents (the outer page and its embed iframe) need proxying even
+        // without a DNS preset so the auto-gate script can be injected into them.
+        val documentRequest = requestHeaders.entries.any {
+            it.key.equals("accept", ignoreCase = true) && it.value.contains("text/html", ignoreCase = true)
+        }
+        if (!proxyThroughApp && !(filemoonSession && documentRequest)) return null
         if (requestHeaders.keys.any { it.equals("range", ignoreCase = true) }) return null
         return runCatching {
             val builder = okhttp3.Request.Builder().url(url)
@@ -194,20 +312,31 @@ internal fun configureCaptchaWebView(
                 if (name.equals("user-agent", true)) hasUserAgent = true
                 builder.header(name, value)
             }
-            if (!hasUserAgent) builder.header("User-Agent", Net.UA)
+            if (!hasUserAgent) builder.header("User-Agent", Net.MOBILE_UA)
             val cookies = LinkedHashMap<String, String>()
-            fun absorb(header: String?) {
+            fun absorb(header: String?, overwrite: Boolean) {
                 header?.split(';')?.forEach { part ->
                     val idx = part.indexOf('=')
-                    if (idx > 0) cookies[part.substring(0, idx).trim()] = part.substring(idx + 1).trim()
+                    if (idx <= 0) return@forEach
+                    val name = part.substring(0, idx).trim()
+                    if (overwrite || !cookies.containsKey(name)) {
+                        cookies[name] = part.substring(idx + 1).trim()
+                    }
                 }
             }
-            absorb(Net.cookieHeader(url))
-            absorb(runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull())
+            // The WebView's own Cookie header contains HttpOnly cookies (e.g. DDoS-Guard's
+            // __ddg2_). Prefer it and the WebView cookie store; the app's shared HTTP jar may
+            // still hold stale challenge cookies from an earlier resolve attempt, which would
+            // make the verification server issue a different challenge than the page shows.
+            absorb(requestHeaders.entries.firstOrNull { it.key.equals("cookie", true) }?.value, true)
+            absorb(runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull(), false)
             if (cookies.isNotEmpty()) {
                 builder.header("Cookie", cookies.entries.joinToString("; ") { "${it.key}=${it.value}" })
             }
-            val response = Net.hostClient.newCall(builder.build()).execute()
+            // Keep redirects visible to the WebView so hoster pages load on their real origin;
+            // following them here would render hoster HTML under the source origin and break
+            // relative scripts such as hoster challenge/captcha assets.
+            val response = WEBVIEW_PROXY_CLIENT.newCall(builder.build()).execute()
             response.use { resp ->
                 val body = resp.body ?: return@use null
                 if (body.contentLength() > MAX_PROXIED_BODY_BYTES ||
@@ -234,6 +363,42 @@ internal fun configureCaptchaWebView(
                         mime.contains("json") || mime.contains("xml")
                 val charset = contentType.substringAfter("charset=", "").substringBefore(';').trim()
                     .ifBlank { if (textLike) "utf-8" else "" }
+                val bodyBytes = if (mime.equals("text/html", ignoreCase = true) && bytes.isNotEmpty()) {
+                    runCatching {
+                        val cs = java.nio.charset.Charset.forName(charset.ifBlank { "utf-8" })
+                        val html = String(bytes, cs)
+                        val host = uri.host?.lowercase().orEmpty()
+                        val scripts = StringBuilder()
+                        if (host == targetHost && html.contains("ddos-guard", ignoreCase = true) &&
+                            !html.contains("__kawaGlPatched")
+                        ) {
+                            scripts.append(fingerprintJs)
+                        }
+                        if ((filemoonSession ||
+                                    html.contains("captcha-gate", ignoreCase = true) ||
+                                    html.contains("video-embed-page", ignoreCase = true)) &&
+                            !html.contains("__kawaAutoPlay")
+                        ) {
+                            scripts.append(filemoonAutoJs)
+                            Log.i("KawaCaptcha", "injected filemoon autoplay into ${uri.host}${uri.path?.take(40)}")
+                        }
+                        if (scripts.isEmpty()) {
+                            bytes
+                        } else {
+                            val tag = "<script>" + scripts + "</script>"
+                            val head = html.indexOf("<head", ignoreCase = true)
+                            val headEnd = if (head >= 0) html.indexOf('>', head) else -1
+                            val patched = if (headEnd >= 0) {
+                                html.substring(0, headEnd + 1) + tag + html.substring(headEnd + 1)
+                            } else {
+                                tag + html
+                            }
+                            patched.toByteArray(cs)
+                        }
+                    }.getOrDefault(bytes)
+                } else {
+                    bytes
+                }
                 Log.i("KawaCaptcha", "webview proxy ${resp.code} ${uri.host}${uri.path?.take(80)}")
                 WebResourceResponse(
                     mime,
@@ -241,7 +406,7 @@ internal fun configureCaptchaWebView(
                     resp.code,
                     resp.message.ifBlank { "OK" },
                     responseHeaders,
-                    ByteArrayInputStream(bytes),
+                    ByteArrayInputStream(bodyBytes),
                 )
             }
         }.onFailure { error ->
@@ -276,10 +441,27 @@ internal fun configureCaptchaWebView(
             super.onPageStarted(view, url, favicon)
             if (!url.isNullOrBlank()) currentPageUrl.set(url)
             Log.i("KawaCaptcha", "webview start $url")
+            val newHost = runCatching { URI(url.orEmpty()).host?.lowercase() }.getOrNull()
+            if (!url.isNullOrBlank() && newHost.orEmpty().isNotBlank() && newHost != targetHost) {
+                // Navigation moved to a hoster page (either after the gate passed or because the
+                // gate answered with a redirect). Probes are safe again now.
+                session.gateActive.set(false)
+                session.pageChecked.set(true)
+                view?.postDelayed(
+                    { if (control.webView === wv && !session.gateActive.get()) session.requestProbe() },
+                    600L
+                )
+                view?.postDelayed(
+                    { if (control.webView === wv && !session.gateActive.get()) session.requestProbe() },
+                    1800L
+                )
+            }
             onPageState(false)
             if (view != null) {
                 syncWebViewCookies(view, session, control)
-                runCatching { view.evaluateJavascript(adBlockJs, null) }
+                val injected = if (filemoonSession) adBlockJs + "\n" + fingerprintJs + "\n" + filemoonAutoJs
+                else adBlockJs + "\n" + fingerprintJs
+                runCatching { view.evaluateJavascript(injected, null) }
             }
         }
 
@@ -293,7 +475,9 @@ internal fun configureCaptchaWebView(
             onPageState(true)
             if (view != null) {
                 syncWebViewCookies(view, session, control)
-                runCatching { view.evaluateJavascript(adBlockJs, null) }
+                val injected = if (filemoonSession) adBlockJs + "\n" + fingerprintJs + "\n" + filemoonAutoJs
+                else adBlockJs + "\n" + fingerprintJs
+                runCatching { view.evaluateJavascript(injected, null) }
                 pendingScroll?.let { selector ->
                     pendingScroll = null
                     if (url == session.targetUrl && !session.autoFailed.value && session.state.value is CaptchaState.Pending) {
@@ -304,13 +488,36 @@ internal fun configureCaptchaWebView(
                         )
                     }
                 }
-                session.requestProbe()
-                view.postDelayed({ if (control.webView === wv) session.requestProbe() }, 900L)
-                view.postDelayed({ if (control.webView === wv) session.requestProbe() }, 2300L)
-                view.postDelayed({
-                    if (control.webView !== wv) return@postDelayed
-                    if (session.state.value is CaptchaState.Pending) session.setAutoFailed(true)
-                }, CAPTCHA_AUTO_FALLBACK_PAGE_MS)
+                view.evaluateJavascript(
+                    "(function(){try{var t=(document.title||'').toLowerCase();if(t.indexOf('ddos-guard')>=0)return '1';var h=document.documentElement?document.documentElement.innerHTML:'';return (h.indexOf('ddos-guard/js-challenge')>=0||h.indexOf('check.ddos-guard.net')>=0)?'1':'0'}catch(e){return '0'}})()"
+                ) { raw ->
+                    if (control.webView !== wv) return@evaluateJavascript
+                    val gate = raw.contains("1")
+                    session.gateActive.set(gate)
+                    session.pageChecked.set(true)
+                    if (gate) {
+                        Log.i("KawaCaptcha", "ddos-guard challenge active, holding probes")
+                        view.postDelayed({
+                            if (control.webView === wv && session.state.value is CaptchaState.Pending) {
+                                session.setAutoFailed(true)
+                            }
+                        }, CAPTCHA_AUTO_FALLBACK_GATE_MS)
+                        return@evaluateJavascript
+                    }
+                    session.requestProbe()
+                    view.postDelayed(
+                        { if (control.webView === wv && !session.gateActive.get()) session.requestProbe() },
+                        900L
+                    )
+                    view.postDelayed(
+                        { if (control.webView === wv && !session.gateActive.get()) session.requestProbe() },
+                        2300L
+                    )
+                    view.postDelayed({
+                        if (control.webView !== wv) return@postDelayed
+                        if (session.state.value is CaptchaState.Pending) session.setAutoFailed(true)
+                    }, CAPTCHA_AUTO_FALLBACK_PAGE_MS)
+                }
             }
         }
 
@@ -380,7 +587,12 @@ internal fun configureCaptchaWebView(
             val uri = request?.url ?: return null
             val scheme = uri.scheme?.lowercase().orEmpty()
             if (scheme != "http" && scheme != "https") {
-                if (scheme == "about" || scheme == "blob" || scheme == "data") return null
+                // DDoS-Guard runs part of its challenge over a WebSocket; let those handshakes
+                // through instead of answering them with an empty 403.
+                if (scheme == "about" || scheme == "blob" || scheme == "data" ||
+                    scheme == "ws" || scheme == "wss"
+                ) return null
+                runCatching { Log.i("KawaCaptcha", "blocked request scheme=$scheme ${uri.host}") }
                 return WebResourceResponse(
                     "text/plain",
                     "utf-8",
@@ -404,20 +616,42 @@ internal fun configureCaptchaWebView(
             val path = uri.path?.lowercase().orEmpty()
             val isMedia = path.contains(".m3u8") || path.contains(".mp4")
             if (isMedia && WebBridge.resolve(session.targetUrl) == null && isRemoteHttpUrl(uri.toString())) {
+                val mediaUrl = uri.toString()
                 val referer = currentPageUrl.get()?.takeIf { isHttpUrl(it) } ?: session.targetUrl
-                control.postIfActive(wv) {
-                    if (WebBridge.resolve(session.targetUrl) != null) return@postIfActive
-                    Log.i("KawaCaptcha", "captured media request host=$host")
-                    WebBridge.publish(
-                        session.targetUrl,
-                        ResolvedStream(
-                            url = uri.toString(),
-                            headers = mapOf("Referer" to referer, "User-Agent" to Net.UA),
-                            isHls = path.contains(".m3u8"),
-                            subtitles = emptyList(),
-                        ),
-                    )
-                    session.requestProbe()
+                val publish = {
+                    control.postIfActive(wv) {
+                        if (WebBridge.resolve(session.targetUrl) != null) return@postIfActive
+                        Log.i("KawaCaptcha", "captured media request host=$host")
+                        WebBridge.publish(
+                            session.targetUrl,
+                            ResolvedStream(
+                                url = mediaUrl,
+                                headers = mapOf("Referer" to referer, "User-Agent" to Net.UA),
+                                isHls = path.contains(".m3u8"),
+                                subtitles = emptyList(),
+                            ),
+                        )
+                        // A capture after an early manual "done" must still be able to resume.
+                        if (session.state.value is CaptchaState.Failed) CaptchaBroker.reset(session.id)
+                        session.requestProbe()
+                    }
+                }
+                if (isFilemoonTarget(targetHost)) {
+                    // Short HLS playlists may be previews rather than the selected media.
+                    if (!path.contains(".m3u8")) {
+                        Log.i("KawaCaptcha", "ignored filemoon non-hls media host=$host")
+                    } else {
+                        MEDIA_PROBE_SCOPE.launch {
+                            val seconds = HlsProbe.durationSeconds(mediaUrl, referer = referer)
+                            if (seconds != null && seconds < HlsProbe.MIN_FEATURE_SECONDS) {
+                                Log.i("KawaCaptcha", "ignored short filemoon media (${seconds}s) host=$host")
+                                return@launch
+                            }
+                            publish()
+                        }
+                    }
+                } else {
+                    publish()
                 }
             }
             if (!isMedia && uri.path?.lowercase().orEmpty().let {
@@ -536,4 +770,5 @@ internal fun syncWebViewCookies(wv: WebView, session: CaptchaSession, control: W
 }
 
 private const val CAPTCHA_AUTO_FALLBACK_PAGE_MS = 2_800L
+private const val CAPTCHA_AUTO_FALLBACK_GATE_MS = 12_000L
 private const val MAX_PROXIED_BODY_BYTES = 8L * 1024 * 1024

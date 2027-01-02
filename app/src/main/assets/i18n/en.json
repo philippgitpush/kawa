@@ -72,7 +72,7 @@
   "detail.choose_stream": "Choose stream",
   "detail.episode_count": "%1$s episodes",
   "detail.episodes_load_failed": "Episodes could not be loaded",
-  "detail.language_provider_and_subtitles_can_also_be_changed_in_the_playe": "Language, provider and subtitles can also be changed in the player",
+
   "detail.language_version": "Language",
   "detail.load_failed": "Details could not be loaded",
   "detail.loading_episodes": "Loading episodes",
@@ -145,8 +145,8 @@
   "player.skip_intro": "Skip intro",
   "player.skip_preview": "Skip preview",
   "player.skip_recap": "Skip recap",
-  "player.source_language_version": "Source language version",
-  "player.source_language_version_reloads_the_stream": "Source language version – reloads the stream",
+
+
   "player.sub_embedded": "In video",
   "player.sub_none": "No subtitles",
   "player.sub_searching": "Searching for subtitles…",

@@ -105,11 +105,23 @@ fun CaptchaScreen(
     val state by session.state.collectAsState()
     val autoFailed by session.autoFailed.collectAsState()
     var browserFailed by remember(session.id) { mutableStateOf(false) }
-    val showManual = !browserFailed && state !is CaptchaState.Success && (autoFailed || state is CaptchaState.Failed)
+    var qrReady by remember(session.id, autoFailed, handheld) { mutableStateOf(false) }
+    LaunchedEffect(session.id, autoFailed, handheld, state, browserFailed) {
+        if (browserFailed || handheld || !autoFailed || qrReady) return@LaunchedEffect
+        if (state is CaptchaState.Pending) {
+            // Playback can start just after the manual fallback timer expires.
+            delay(4_500L)
+            qrReady = true
+        } else if (state is CaptchaState.Failed) {
+            qrReady = true
+        }
+    }
+    val showManual = !browserFailed && state !is CaptchaState.Success &&
+            (state is CaptchaState.Failed || (autoFailed && (handheld || qrReady)))
     val lifecycleOwner = LocalLifecycleOwner.current
     val alternatives = remember(serverOptions, currentServer, onSelectServer) {
         if (onSelectServer == null) emptyList()
-        else serverOptions.filter { it != currentServer }
+        else groupedAlternatives(serverOptions, currentServer)
     }
     val switchVisible = alternatives.isNotEmpty() && state !is CaptchaState.Success
     var pickerOpen by remember(session.id) { mutableStateOf(false) }
@@ -166,10 +178,10 @@ fun CaptchaScreen(
         // Give the page time to render/run its JS, then let the player probe silently.
         delay(1500)
         if (control.webView !== wv) return@LaunchedEffect
-        session.requestProbe()
+        if (session.pageChecked.get() && !session.gateActive.get()) session.requestProbe()
         delay(2200)
         if (control.webView !== wv) return@LaunchedEffect
-        session.requestProbe()
+        if (session.pageChecked.get() && !session.gateActive.get()) session.requestProbe()
         delay(3000)
         if (control.webView !== wv) return@LaunchedEffect
         if (session.state.value is CaptchaState.Pending) session.setAutoFailed(true)
@@ -226,7 +238,9 @@ fun CaptchaScreen(
                 }
                 if (control.webView !== wv) break
                 val maintenanceEvery = if (watching) 2 else 8
-                if (tick % 4 == 0 && syncWebViewCookies(wv, session, control)) {
+                if (tick % 4 == 0 && syncWebViewCookies(wv, session, control) &&
+                    session.pageChecked.get() && !session.gateActive.get()
+                ) {
                     session.requestProbe()
                 }
                 if (tick % maintenanceEvery == 0) extractWebStreamUrl(wv, session, control)
@@ -366,8 +380,8 @@ fun CaptchaScreen(
                             )
                         }
 
-                        else -> Text(
-                            text = if (s is CaptchaState.Failed && s.message.isNotBlank()) {
+                        is CaptchaState.Failed -> Text(
+                            text = if (s.message.isNotBlank()) {
                                 t("captcha.auto_solve_failed_reason", s.message)
                             } else {
                                 t("captcha.automatic_solving_was_not_possible")
@@ -377,6 +391,8 @@ fun CaptchaScreen(
                             textAlign = TextAlign.Center,
                             maxLines = 2,
                         )
+
+                        else -> Unit
                     }
                     Spacer(Modifier.height(12.dp))
                     if (handheld) {

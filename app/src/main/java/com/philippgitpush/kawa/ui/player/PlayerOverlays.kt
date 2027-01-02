@@ -169,7 +169,7 @@ internal fun buildMenuEntries(
         }
     }
     if (languages.size > 1) {
-        add(MenuEntry("h_lang", t("player.source_language_version"), header = true))
+
         languages.forEach { label ->
             val selected = label == currentServer.languageLabel
             add(MenuEntry("lang_$label", label, selected = selected, onClick = { onSelectLanguage(label) }))
@@ -235,7 +235,7 @@ internal fun SettingsPanel(
             hasAudioEntries && hasLangEntries -> t("player.audio_track_changes_instantly_language_version_reloads")
 
             hasAudioEntries -> t("player.audio_track_current")
-            hasLangEntries -> t("player.source_language_version_reloads_the_stream")
+
 
             else -> null
         }
@@ -247,7 +247,7 @@ internal fun SettingsPanel(
         when (startSection) {
             "lang" -> entries.filter {
                 it.id.startsWith("lang_") || it.id.startsWith("audio_") ||
-                        it.id == "h_lang" || it.id == "h_audio"
+                        it.id == "h_audio"
             }
 
             "host" -> entries.filter { it.id.startsWith("host_") }
@@ -256,13 +256,31 @@ internal fun SettingsPanel(
             else -> entries
         }
     }
-    val targetId = remember(visibleEntries) {
+    PlayerMenuPanel(title, visibleEntries, focusRequester, modifier, description, fadeEdges = startSection == "sub") {
+        if (startSection == "sub" && visibleEntries.any { it.onClick != null && it.id != "sub_off" }) {
+            SubtitleDelayControls(delaySeconds, onDelayChange)
+        }
+    }
+}
+
+@Composable
+internal fun PlayerMenuPanel(
+    title: String,
+    visibleEntries: List<MenuEntry>,
+    focusRequester: FocusRequester,
+    modifier: Modifier = Modifier,
+    description: String? = null,
+    fadeEdges: Boolean = false,
+    initialFocusId: String? = null,
+    footer: @Composable () -> Unit = {},
+) {
+    val targetId = initialFocusId ?: remember(visibleEntries) {
         visibleEntries.firstOrNull { it.onClick != null && it.selected }?.id
             ?: visibleEntries.firstOrNull { it.onClick != null }?.id
     }
 
-    LaunchedEffect(Unit) {
-        requestFocusNow(focusRequester, attempts = 40)
+    LaunchedEffect(targetId != null) {
+        if (targetId != null) requestFocusNow(focusRequester, attempts = 40)
     }
 
     Column(
@@ -278,6 +296,8 @@ internal fun SettingsPanel(
             text = title,
             color = Palette.Text,
             style = MaterialTheme.typography.titleLarge,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
         )
 
@@ -291,8 +311,8 @@ internal fun SettingsPanel(
         }
         Spacer(Modifier.height(6.dp))
         val scroll = rememberScrollState()
-        val fade = remember(startSection, scroll) {
-            if (startSection == "sub") Modifier.scrollSoftEdgeFade(
+        val fade = remember(fadeEdges, scroll) {
+            if (fadeEdges) Modifier.scrollSoftEdgeFade(
                 top = 20.dp,
                 bottom = 20.dp,
                 topActive = { scroll.canScrollBackward },
@@ -320,9 +340,7 @@ internal fun SettingsPanel(
                 }
             }
         }
-        if (startSection == "sub" && visibleEntries.any { it.onClick != null && it.id != "sub_off" }) {
-            SubtitleDelayControls(delaySeconds, onDelayChange)
-        }
+        footer()
     }
 }
 
